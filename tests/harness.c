@@ -27,7 +27,7 @@ int main(int c, char **v) {
         printf("darkLoad(missing) %d\n", J(darkLoad, jint, jstring, jint)(e, 0, (jstring)"/nope", 1));
         J(darkBegin, jint)(e, 0); for (int i = 1; i <= 3; i++) { sprintf(p, "%s/DARK%04d.ARW", v[2], i); int r = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), a = J(darkAdd, jint)(e, 0); printf("dark %d %d\n", r, a); }
         printf("darkEnd %d\n", J(darkEnd, jint)(e, 0)); sprintf(p, "%s/DARK.DAT", v[2]); printf("save %d\n", J(darkSave, jint, jstring, jint)(e, 0, (jstring)p, 42));
-        J(darkClear, void)(e, 0); printf("reload wrong tag %d, right tag %d\n", J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 7), J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 42)); }
+        J(darkClear, void)(e, 0); int wr = J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 7), ri = J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 42); printf("reload wrong tag %d, right tag %d\n", wr, ri); }
     int P[13] = { 12, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0 };
     for (int i = 1; i <= n; i++) { sprintf(p, "%s/DSC%05d.ARW", v[2], i); if (i == n - 1 && getenv("SNAP")) ppm("out/view_preflip.ppm", fb, 640, 480);
         if (i == n && n > 10) sprintf(p, "%s/CLOUD001.ARW", v[2]);
@@ -38,7 +38,7 @@ int main(int c, char **v) {
     if (n) { ppm("out/view.ppm", fb, 640, 480); P[8] = 2; J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); ppm("out/zoom.ppm", fb, 640, 480); P[8] = 1; P[7] = 0; P[6]=0;
         J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, info[11], info[12], (jintArray)P, 0); ppm("out/full.ppm", fb, info[11], info[12]);
         printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/st.fit", 80000, 12800)); }
-    else { sprintf(p, "%s/DSC00001.ARW", v[2]); J(darkBegin, jint)(e, 0); printf("load %d add %d end %d save %d\n", J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), J(darkAdd, jint)(e, 0), J(darkEnd, jint)(e, 0), J(darkSave, jint, jstring, jint)(e, 0, (jstring)"out/bin.dat", 1));
+    else { sprintf(p, "%s/DSC00001.ARW", v[2]); J(darkBegin, jint)(e, 0); int a = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), b = J(darkAdd, jint)(e, 0), d = J(darkEnd, jint)(e, 0), s = J(darkSave, jint, jstring, jint)(e, 0, (jstring)"out/bin.dat", 1); printf("load %d add %d end %d save %d\n", a, b, d, s);
         printf("bad file %d, missing %d\n", J(load, jint, jstring, jint)(e, 0, (jstring)v[1], 0), J(load, jint, jstring, jint)(e, 0, (jstring)"/nope", 0)); }
     J(free, void)(e, 0); free(fb); return 0;
 }

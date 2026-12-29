@@ -18,7 +18,7 @@
 | Tool | For | Version `setup_mac.sh` installs |
 |---|---|---|
 | JDK 17 or 21 | javac | openjdk@21 (Android Studio's own will do) |
-| Android SDK | aapt, d8, zipalign, apksigner | platforms;android-34, build-tools;34.0.0 |
+| Android SDK | aapt, d8, zipalign, apksigner | platforms;android-34, build-tools;35.0.0 |
 | Android NDK | clang and ld.lld for ARM | 27.2.12479018 |
 
 When they are not found, set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` (or `CLANG` and `LLD`).

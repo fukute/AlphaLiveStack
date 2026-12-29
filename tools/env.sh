@@ -23,7 +23,7 @@ find_sdk() {
   return 1
 }
 # the versions tools/setup_mac.sh installs and CI uses; when they are missing, whatever is there
-SDK_PLATFORM=android-34 SDK_BUILD_TOOLS=34.0.0 SDK_NDK=27.2.12479018
+SDK_PLATFORM=android-34 SDK_BUILD_TOOLS=35.0.0 SDK_NDK=27.2.12479018
 pick() { if [ -d "$1/$2" ]; then echo "$1/$2"; else ls -d "$1"/*[0-9] 2>/dev/null | sort -V | tail -n 1 || true; fi; }
 
 find_java || JAVA_HOME=
