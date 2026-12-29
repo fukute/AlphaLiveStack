@@ -1,0 +1,72 @@
+# 開発者向けメモ
+
+[English](en/DEVELOPMENT.md) | **日本語**
+
+## 構成
+
+| 場所 | 内容 |
+|---|---|
+| `jni/core.c` | 画像エンジン（C）。ARW の解凍、星検出、位置合わせ、スタック、表示用の処理、FITS |
+| `jni/softfp.c` | 浮動小数点と割り算の補助関数（VFP を使わないため） |
+| `src/` | カメラ側のアプリ（Java、Android 2.3.7）。`Cam` = ソニー API、`Engine` = 裏の処理、`Osd` = 画面、`MainActivity` = 操作と撮影 |
+| `stubs/` | ソニーのクラスの宣言（コンパイル用。APK には入らない） |
+| `tools/` | Mac の準備・ビルド環境の検出・カメラへの転送。`tools/dev` は生成済みファイルを作り直すもの |
+| `tests/` | 下の「テスト」 |
+
+## ビルド環境
+
+| 道具 | 用途 | `setup_mac.sh` が入れる版 |
+|---|---|---|
+| JDK 17 か 21 | javac | openjdk@21（Android Studio 付属でも可） |
+| Android SDK | aapt・d8・zipalign・apksigner | platforms;android-34、build-tools;34.0.0 |
+| Android NDK | clang と ld.lld（ARM 用） | 27.2.12479018 |
+
+自動で見つからないときは `JAVA_HOME`・`ANDROID_HOME`・`ANDROID_NDK_HOME`（または `CLANG` と `LLD`）を指定します。
+
+Linux では SDK・NDK を入れるか、Ubuntu 24.04 のパッケージだけでもビルドできます：
+
+```bash
+sudo apt install openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign libandroid-23-java clang lld
+./build.sh
+```
+
+NDK の ndk-build や Gradle は使いません。いまの NDK は Android 2.3 と armeabi（VFP なし）に対応していないので、clang で
+直接コンパイルし、C ライブラリは名前だけの代用品（`jni/libcstub.c`）にリンクします。使う関数は 9 個だけです。
+
+文字を増やしたら `python3 tools/dev/assets.py`（Linux、VL ゴシックと fonttools・pillow・numpy が必要）でフォントを作り直します。
+
+## 処理の流れ
+
+1. アプリが 1 枚撮り、カードに ARW が現れるのを待つ（ライブビューの画像はアプリから取れないため）
+2. cRAW を 14 ビットに解凍 → 孤立したホットピクセルを除去 → 4×4 ビニングで RGB 1060×708 → ダーク減算
+3. 64 画素ごとの背景とノイズを測り、星を最大 80 個検出（軌跡は除く）
+4. 前の枚の変換から星を対応づけ、だめなら三角形照合。回転と平行移動だけを最小二乗で求める
+5. 星の明るさが基準の 35% 未満なら雲として除外。背景の明るさを基準に合わせ、外れ値を除いて加算
+6. 表示：背景に 2 次曲面を当てて引く（明るい側を除くので星雲は残る）→ ホワイトバランス → 色行列 → 自動ストレッチ
+
+メモリは約 20MB です。足りないときは 8×8 ビニングに落とします。
+
+## テスト
+
+```bash
+python3 -m pip install numpy rawpy
+tests/run.sh     # エンジン
+tests/app.sh     # アプリ全体を模擬カメラで通し運転
+```
+
+* `tests/run.sh`：衛星・雲・子午線反転・ホットピクセル・光害を入れた模擬 ARW で、位置合わせと除外を正解と比べます。解凍は
+  LibRaw と比べます。Linux に `qemu-user`・`gcc-arm-linux-gnueabi` があれば、APK に入れるライブラリそのものも実行します
+* `tests/app.sh`：Android とソニー API の代用品（`tests/fake`）の上でアプリを動かし、撮影の失敗・フォルダの繰り上がり・ダーク・
+  保存・設定の復元まで確かめます。画面は `out/screen_*.png` に出ます
+
+GitHub Actions では Linux・Apple silicon の Mac・Intel の Mac で、準備からビルドとテストまで毎回行います。
+
+## 確認したこと・実機でしか分からないこと
+
+確認済み（パソコン上）：上のテストの内容。
+
+まだ分からないこと：
+
+* ソニー API の挙動（撮影完了の通知の時期、サイレント撮影、拡大表示、高階調表示）
+* 1 枚あたりの処理時間、カードの読み出し速度、アプリに使えるメモリ
+* HDMI 出力、連続撮影のときの発熱と電池

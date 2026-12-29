@@ -1,0 +1,263 @@
+package com.junkski.livestack;
+
+import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.List;
+
+/**
+ * Two background threads: one waits for the shots to appear on the card, the other owns the native engine.
+ * Results are handed to the {@link Listener} on the UI thread.
+ */
+final class Engine {
+    interface Listener {
+        void onFrame(int result, int[] info, int ms);
+        void onImage();
+        void onDark(int done, int total, boolean ok);
+        void onMessage(String text);
+    }
+
+    static final int W = 640, H = 480, DARK_SHOTS = 10;
+
+    private final Handler ui = new Handler();
+    private final Handler find, work;
+    private final HandlerThread findThread, workThread;
+    private final Listener listener;
+    private final int[] params = new int[Native.P_COUNT];
+    private final ByteBuffer pixels = ByteBuffer.allocateDirect(W * H * 2).order(ByteOrder.nativeOrder());
+    /** drawn by the UI thread, written by the engine thread: hold the bitmap's lock */
+    final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
+
+    private volatile int generation, pending;
+    private volatile boolean fast, clip = true;
+    private File last;                    // find thread only
+    private boolean ready, darkRun;       // work thread only, like the rest of the native state
+    private int totalMs, lastIso, darkCount, bin = 4;
+
+    Engine(Listener l) {
+        listener = l;
+        findThread = new HandlerThread("finder");
+        findThread.start();
+        find = new Handler(findThread.getLooper());
+        workThread = new HandlerThread("engine", android.os.Process.THREAD_PRIORITY_DEFAULT);
+        workThread.start();
+        work = new Handler(workThread.getLooper());
+        work.post(new Runnable() { public void run() {
+            try { ready = Native.init(4) == Native.OK; } catch (Throwable t) { Card.log("engine: " + t); }
+            if (!ready) say("画像処理エンジンを読み込めません");
+        } });
+    }
+
+    int pending() { return pending; }
+    void setOptions(boolean fastRead, boolean reject) { fast = fastRead; clip = reject; }
+
+    private void say(final String s) { Card.log("ui: " + s); ui.post(new Runnable() { public void run() { listener.onMessage(s); } }); }
+    private synchronized void addPending(int v) { pending += v; }
+
+    // ---- finding the shots
+
+    /** remembers the newest RAW on the card, then runs {@code then} on the UI thread: shots are looked for from there */
+    void markNewest(final Runnable then) { find.post(new Runnable() { public void run() {
+        last = Card.newest();
+        Card.log("finder: newest is " + last);
+        ui.post(then);
+    } }); }
+
+    /** one shot was taken: wait for its file and stack it (or add it to the dark) */
+    void expect(final int exposureMs, final int iso, final boolean dark) {
+        final int gen = generation;
+        addPending(1);
+        find.post(new Runnable() { public void run() {
+            final File f = gen == generation ? waitForFile(gen) : null;
+            if (f == null) { addPending(-1); if (gen == generation) say("撮影したRAWがカードに見つかりません"); return; }
+            last = f;
+            process(f, exposureMs, iso, dark, gen);
+        } });
+    }
+
+    private File waitForFile(int gen) {
+        long start = SystemClock.uptimeMillis(), scan = start + 1500;
+        while (gen == generation && SystemClock.uptimeMillis() - start < 30000) {
+            if (last != null) {
+                String next = Names.next(last.getName());
+                if (next != null) { File f = new File(last.getParentFile(), next); if (f.length() > 0) return f; }
+            }
+            if (last == null || SystemClock.uptimeMillis() > scan) {      // a gap in the numbers, or a new folder
+                for (File f : Card.newestRaws(4)) if (last == null || newer(f, last)) return f;
+                scan = SystemClock.uptimeMillis() + 3000;
+            }
+            SystemClock.sleep(150);
+        }
+        return null;
+    }
+
+    private static boolean newer(File a, File b) {
+        int fa = Names.folder(a.getParentFile().getName()), fb = Names.folder(b.getParentFile().getName());
+        return fa != fb ? fa > fb : Names.number(a.getName()) > Names.number(b.getName());
+    }
+
+    // ---- processing
+
+    /** the newest shots already on the card, as if they were taken now */
+    void replay(final int count, final int exposureMs, final int iso) {
+        final int gen = generation;
+        find.post(new Runnable() { public void run() {
+            List<File> l = Card.newestRaws(count);
+            if (l.isEmpty()) { say("カードにRAW(.ARW)がありません"); return; }
+            say(l.size() + "枚を合成します");
+            for (File f : l) { addPending(1); process(f, exposureMs, iso, false, gen); }
+        } });
+    }
+
+    private void process(final File f, final int exposureMs, final int iso, final boolean dark, final int gen) {
+        work.post(new Runnable() { public void run() {
+            try { if (gen == generation && ready) processNow(f, exposureMs, iso, dark, gen); }
+            catch (Throwable t) { Card.log("engine: " + t); }
+            finally { addPending(-1); }
+        } });
+    }
+
+    private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
+        long t0 = SystemClock.uptimeMillis();
+        int r = Native.E_SHORT;
+        for (int i = 0; i < 60 && gen == generation; i++) {              // the camera may still be writing it
+            r = Native.load(f.getPath(), fast ? 1 : 0);
+            if (r != Native.E_SHORT && r != Native.E_OPEN) break;
+            SystemClock.sleep(250);
+        }
+        if (r == Native.E_MEM && bin == 4) {                             // little memory left: half the resolution
+            Card.log("engine: out of memory, binning 8x8");
+            bin = 8;
+            Native.init(8);
+            r = Native.load(f.getPath(), fast ? 1 : 0);
+        }
+        long t1 = SystemClock.uptimeMillis();
+        if (gen != generation) return;
+        if (r != Native.OK) { Card.log("engine: load " + f + " = " + r); frame(r, 0); return; }
+        if (dark) { addDark(exposureMs, iso); return; }
+        r = Native.stack(clip ? 1 : 0);
+        long t2 = SystemClock.uptimeMillis();
+        if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
+        frame(r, (int) (t2 - t0));
+        renderNow();
+        int[] in = info();
+        Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
+                + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " hot " + in[13]
+                + " | load " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms");
+    }
+
+    private static int[] info() { int[] i = new int[Native.I_COUNT]; Native.info(i); return i; }
+
+    private void frame(final int r, final int ms) {
+        final int[] in = info();
+        ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms); } });
+    }
+
+    private void renderNow() {
+        int[] p;
+        synchronized (params) { p = params.clone(); }
+        if (Native.render(pixels, W, H, p, 0) != Native.OK) return;
+        synchronized (bitmap) { pixels.rewind(); bitmap.copyPixelsFromBuffer(pixels); }
+        ui.post(new Runnable() { public void run() { listener.onImage(); } });
+    }
+
+    private final Runnable rerender = new Runnable() { public void run() { if (ready) renderNow(); } };
+
+    /** new display settings; only the last of several quick changes is drawn */
+    void render(int[] p) {
+        synchronized (params) { System.arraycopy(p, 0, params, 0, params.length); }
+        work.removeCallbacks(rerender);
+        work.post(rerender);
+    }
+
+    /** drops what is queued and starts an empty stack, with the dark for these settings when there is one */
+    void begin(final int exposureMs, final int iso) {
+        generation++;
+        work.post(new Runnable() { public void run() {
+            if (!ready) return;
+            darkRun = false;
+            totalMs = 0;
+            Native.reset();
+            Native.darkClear();
+            int tag = Names.darkTag(exposureMs, iso);
+            File f = Card.dark(tag);
+            int r = f.exists() ? Native.darkLoad(f.getPath(), tag) : Native.E_OPEN;
+            if (r != Native.OK) Native.darkClear();
+            Card.log("engine: new stack, " + exposureMs + " ms iso " + iso + ", dark " + r);
+        } });
+    }
+
+    /** nothing queued is processed any more; the stack stays */
+    void cancel() { generation++; }
+
+    // ---- dark
+    void beginDark() {
+        generation++;
+        work.post(new Runnable() { public void run() { if (ready) { Native.darkBegin(); darkCount = 0; darkRun = true; } } });
+    }
+
+    private void addDark(int exposureMs, int iso) {
+        if (!darkRun) return;
+        Native.darkAdd();
+        darkCount++;
+        boolean ok = true;
+        if (darkCount >= DARK_SHOTS) {
+            darkRun = false;
+            int tag = Names.darkTag(exposureMs, iso);
+            int r = Native.darkEnd();
+            if (r == Native.OK) r = Native.darkSave(Card.dark(tag).getPath(), tag);
+            ok = r == Native.OK;
+            Card.log("engine: dark " + r);
+        }
+        final int n = darkCount;
+        final boolean good = ok;
+        ui.post(new Runnable() { public void run() { listener.onDark(n, DARK_SHOTS, good); } });
+    }
+
+    // ---- saving
+    void save(final boolean quiet) {
+        work.post(new Runnable() { public void run() {
+            if (!ready) return;
+            int[] in = info();
+            if (in[Native.I_FRAMES] == 0) { if (!quiet) say("保存する画像がありません"); return; }
+            File base = Card.nextResult();
+            int r = Native.saveFits(base.getPath() + ".FIT", totalMs, lastIso);
+            boolean jpg = saveJpeg(new File(base.getPath() + ".JPG"), in[Native.I_W], in[Native.I_H]);
+            say(r == Native.OK ? base.getName() + (jpg ? " (FITS+JPEG) を保存しました" : " (FITS) を保存しました") : "保存できませんでした");
+        } });
+    }
+
+    private boolean saveJpeg(File f, int w, int h) {
+        Bitmap b = null;
+        FileOutputStream o = null;
+        try {
+            ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder());
+            int[] p;
+            synchronized (params) { p = params.clone(); }
+            p[Native.P_ZOOM] = 1;
+            p[Native.P_PANX] = p[Native.P_PANY] = 512;
+            p[Native.P_NIGHT] = p[Native.P_DEPTH4] = 0;
+            if (Native.render(buf, w, h, p, 0) != Native.OK) return false;
+            b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+            b.copyPixelsFromBuffer(buf);
+            o = new FileOutputStream(f);
+            return b.compress(Bitmap.CompressFormat.JPEG, 95, o);
+        } catch (Throwable t) { Card.log("jpeg: " + t); return false; }
+        finally {
+            if (o != null) try { o.close(); } catch (Exception e) { Card.log("jpeg: " + e); }
+            if (b != null) b.recycle();
+        }
+    }
+
+    void quit() {
+        generation++;
+        find.post(new Runnable() { public void run() { findThread.getLooper().quit(); } });
+        work.post(new Runnable() { public void run() { if (ready) Native.free(); ready = false; workThread.getLooper().quit(); } });
+    }
+}

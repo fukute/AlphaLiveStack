@@ -1,0 +1,50 @@
+package com.junkski.livestack;
+
+import java.util.Comparator;
+import java.util.Locale;
+
+/** DCF names and exposure arithmetic: no Android in here, so it is tested on a computer. */
+final class Names {
+    private Names() {}
+
+    /** 1234 for DSC01234.ARW, -1 when the name has no number */
+    static int number(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 4) return -1;
+        try { return Integer.parseInt(name.substring(dot - 4, dot)); } catch (NumberFormatException e) { return -1; }
+    }
+
+    /** 100 for 100MSDCF, 0 when it is not a DCF folder */
+    static int folder(String name) {
+        if (name.length() != 8) return 0;
+        try { int n = Integer.parseInt(name.substring(0, 3)); return n >= 100 ? n : 0; } catch (NumberFormatException e) { return 0; }
+    }
+
+    /** the name the camera gives the shot after this one, in the same folder; null at 9999 */
+    static String next(String name) {
+        int n = number(name), dot = name.lastIndexOf('.');
+        if (n < 0 || n >= 9999) return null;
+        return name.substring(0, dot - 4) + String.format(Locale.US, "%04d", n + 1) + name.substring(dot);
+    }
+
+    static final Comparator<String> BY_NUMBER = new Comparator<String>() {
+        public int compare(String a, String b) { int d = number(a) - number(b); return d != 0 ? d : a.compareTo(b); }
+    };
+
+    static int exposureMs(int n, int d) { return d <= 0 ? 0 : (int) ((long) n * 1000 / d); }
+
+    static String shutter(int n, int d) {
+        if (n <= 0 || d <= 0) return "--";
+        if (n == 65535) return "BULB";
+        if (n * 10L / d >= 3) { int t = (int) (n * 10L / d); return t % 10 == 0 ? t / 10 + "\"" : t / 10 + "." + t % 10 + "\""; }
+        return "1/" + Math.round((float) d / n);
+    }
+
+    /** identifies the settings a master dark belongs to */
+    static int darkTag(int exposureMs, int iso) { return ((exposureMs / 10) * 4099 + iso / 50) & 0xffffff; }
+
+    static String time(int seconds) {
+        return seconds < 60 ? seconds + "秒" : seconds < 3600 ? seconds / 60 + "分" + (seconds % 60 < 10 ? "0" : "") + seconds % 60 + "秒"
+                : seconds / 3600 + "時間" + seconds / 60 % 60 + "分";
+    }
+}

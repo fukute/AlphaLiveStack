@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Engine tests. Everywhere: the engine compiled for this computer, with sanitizers. On Linux with qemu-user and
+# gcc-arm-linux-gnueabi: also the very library that goes into the APK. Python: numpy, rawpy
+set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh
+PY=${PYTHON:-python3}; mkdir -p out; CCH=${CC:-cc}
+JM=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -n 1)"); I="-I$JAVA_HOME/include -I$JM"
+echo "== soft-float helpers"; $CCH -O2 -w tests/softfp_test.c -o out/softfp_test; out/softfp_test
+[ -f out/sim/truth.npy ] || { echo "== simulated ARW files"; "$PY" tests/make_arw.py out/sim 16; }
+SAN="-fsanitize=undefined,address"
+$CCH -O2 -w -g -shared -fPIC $SAN $I jni/core.c jni/jni.c -o out/host.so
+$CCH -w -g $SAN $I tests/harness.c -o out/harness.host -ldl
+expect() { "$PY" tests/expect.py "$@"; }
+for m in "0 4" "1 4" "0 8"; do echo "== this computer: fast read, bin = $m"; out/harness.host "$PWD/out/host.so" out/sim 16 $m > out/log.txt; expect out/log.txt; done
+echo "== decoder against LibRaw"; out/harness.host "$PWD/out/host.so" out/sim 0 0 4 >/dev/null; "$PY" tests/libraw_check.py; "$PY" tests/check.py
+command -v qemu-arm >/dev/null && command -v arm-linux-gnueabi-gcc >/dev/null || { echo "(no qemu-arm: the camera's library was not run)"; exit 0; }
+bash jni/build.sh; arm-linux-gnueabi-gcc $I -O1 -w tests/harness.c -o out/harness.arm -ldl
+ARM="qemu-arm -L /usr/arm-linux-gnueabi -E LD_LIBRARY_PATH=$PWD/out/native/stub out/harness.arm $PWD/out/native/liblivestack.so"
+echo "== the camera's library, on an emulated ARM"; $ARM out/sim 16 0 4 > out/log.txt; expect out/log.txt
+$ARM out/sim 0 0 4 >/dev/null; "$PY" tests/check.py
+if arm-linux-gnueabi-objdump -d out/native/liblivestack.so | grep -E '[[:space:]]v(ldr|str|mov|add|mul|push)'; then die "VFP/NEON code in the library"; fi
+echo "no VFP/NEON instructions"

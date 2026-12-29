@@ -1,0 +1,211 @@
+package com.junkski.livestack;
+
+import android.hardware.Camera;
+import android.util.Pair;
+import android.view.SurfaceHolder;
+
+import com.sony.scalar.hardware.CameraEx;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The camera: every call into Sony's classes is in here. What a body lacks is logged and skipped, one setting at a
+ * time, so that a single unsupported parameter does not take the others down with it.
+ */
+final class Cam {
+    interface Events {
+        /** status 0 = exposed, 1 = cancelled, 2 = error; any thread */
+        void onShutter(int status);
+        void onExposureChanged();
+    }
+
+    private interface Change { void apply(Camera.Parameters p, CameraEx.ParametersModifier m) throws Throwable; }
+
+    private static final String RAW = "raw";
+
+    private CameraEx ex;
+    private Camera camera;
+    private final Events events;
+    private String oldFormat, oldFocus, oldScene, oldDrive;
+    private boolean oldSilent, oldLenr, haveSilent, haveLenr;
+    private int oldReview = -1;
+    private CameraEx.AutoPictureReviewControl review;
+    private volatile int n = 1, d = 1;
+    private List<Integer> isos = new ArrayList<Integer>();
+    private int iso;
+    private int mag, magIndex = -1, panX, panY;
+    private List<Integer> mags = new ArrayList<Integer>();
+
+    Cam(Events e) { events = e; }
+
+    boolean open() {
+        try {
+            ex = CameraEx.open(0, null);
+            camera = ex.getNormalCamera();
+        } catch (Throwable t) {
+            Card.log("camera: open failed: " + t);
+            ex = null;
+            return false;
+        }
+        readOld();
+        listen();
+        return true;
+    }
+
+    private Camera.Parameters now() { return camera.getParameters(); }
+
+    private void readOld() {
+        try {
+            Camera.Parameters p = now();
+            CameraEx.ParametersModifier m = ex.createParametersModifier(p);
+            oldFocus = p.getFocusMode();
+            oldScene = p.getSceneMode();
+            try { oldFormat = m.getPictureStorageFormat(); } catch (Throwable t) { Card.log("camera: format? " + t); }
+            try { oldDrive = m.getDriveMode(); } catch (Throwable t) { Card.log("camera: drive? " + t); }
+            try { haveLenr = m.isSupportedLongExposureNR(); oldLenr = haveLenr && m.getLongExposureNR(); } catch (Throwable t) { haveLenr = false; }
+            try { haveSilent = m.isSupportedSilentShutterMode(); oldSilent = haveSilent && m.isSilentShutterMode(); } catch (Throwable t) { haveSilent = false; }
+            try { for (Object o : m.getSupportedISOSensitivities()) if ((Integer) o > 0) isos.add((Integer) o); } catch (Throwable t) { Card.log("camera: isos? " + t); }
+            try { for (Object o : m.getSupportedPreviewMagnification()) if ((Integer) o > 0) mags.add((Integer) o); } catch (Throwable t) { Card.log("camera: mags? " + t); }
+            Card.log("camera: focus " + oldFocus + " scene " + oldScene + " format " + oldFormat + " drive " + oldDrive
+                    + " lenr " + haveLenr + "/" + oldLenr + " silent " + haveSilent + "/" + oldSilent + " isos " + isos + " mags " + mags);
+            try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); } catch (Throwable t) { /* log only */ }
+        } catch (Throwable t) { Card.log("camera: read settings: " + t); }
+    }
+
+    private void set(String what, Change c) {
+        if (ex == null) return;
+        try {
+            Camera.Parameters p = ex.createEmptyParameters();
+            c.apply(p, ex.createParametersModifier(p));
+            camera.setParameters(p);
+        } catch (Throwable t) { Card.log("camera: set " + what + ": " + t); }
+    }
+
+    /** manual exposure, manual focus, single RAW frames, no long-exposure NR */
+    void configure(final boolean silent) {
+        set("scene", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { p.setSceneMode(CameraEx.ParametersModifier.SCENE_MODE_MANUAL_EXPOSURE); } });
+        set("focus", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { p.setFocusMode(CameraEx.ParametersModifier.FOCUS_MODE_MANUAL); } });
+        set("drive", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setDriveMode(CameraEx.ParametersModifier.DRIVE_MODE_SINGLE); } });
+        set("selftimer", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSelfTimer(0); } });
+        set("raw", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setPictureStorageFormat(RAW); } });
+        if (haveLenr) set("lenr", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(false); } });
+        setSilent(silent);
+        try {
+            review = new CameraEx.AutoPictureReviewControl();
+            ex.setAutoPictureReviewControl(review);
+            oldReview = review.getPictureReviewTime();
+            review.setPictureReviewTime(0);
+        } catch (Throwable t) { Card.log("camera: review: " + t); }
+        try {
+            CameraEx.ParametersModifier m = ex.createParametersModifier(now());
+            iso = m.getISOSensitivity();
+            Pair s = m.getShutterSpeed();
+            n = (Integer) s.first;
+            d = (Integer) s.second;
+            Card.log("camera: ready, format " + m.getPictureStorageFormat() + " iso " + iso + " shutter " + n + "/" + d);
+        } catch (Throwable t) { Card.log("camera: exposure? " + t); }
+        if (iso == 0 && isos.contains(6400)) setIso(6400);
+    }
+
+    void setSilent(final boolean on) {
+        if (haveSilent) set("silent", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSilentShutterMode(on); } });
+    }
+
+    boolean canBeSilent() { return haveSilent; }
+
+    private void listen() {
+        try {
+            ex.setShutterListener(new CameraEx.ShutterListener() {
+                public void onShutter(int status, CameraEx c) { events.onShutter(status); }
+            });
+        } catch (Throwable t) { Card.log("camera: shutter listener: " + t); }
+        try {
+            ex.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
+                public void onShutterSpeedChange(CameraEx.ShutterSpeedInfo i, CameraEx c) {
+                    n = i.currentShutterSpeed_n;
+                    d = i.currentShutterSpeed_d;
+                    events.onExposureChanged();
+                }
+            });
+        } catch (Throwable t) { Card.log("camera: speed listener: " + t); }
+    }
+
+    void startPreview(SurfaceHolder h) {
+        if (ex == null) return;
+        try { if (h != null) camera.setPreviewDisplay(h); } catch (Throwable t) { Card.log("camera: preview display: " + t); }
+        try { camera.startPreview(); } catch (Throwable t) { Card.log("camera: start preview: " + t); }
+    }
+
+    /** false when the camera would not take the order */
+    boolean shoot() {
+        if (ex == null) return false;
+        try { camera.takePicture(null, null, null); return true; }
+        catch (Throwable t) { Card.log("camera: takePicture: " + t); return false; }
+    }
+
+    /** the release of the shutter button; the camera keeps shooting-state until it hears it */
+    void endShot() { if (ex != null) try { ex.cancelTakePicture(); } catch (Throwable t) { Card.log("camera: cancelTakePicture: " + t); } }
+
+    void stepShutter(int dir) {
+        if (ex != null) try { if (dir > 0) ex.incrementShutterSpeed(); else ex.decrementShutterSpeed(); } catch (Throwable t) { Card.log("camera: shutter step: " + t); }
+    }
+
+    void stepIso(int dir) {
+        if (isos.isEmpty()) return;
+        int at = isos.indexOf(iso);
+        if (at < 0) at = Math.max(0, isos.indexOf(6400)); else at = Math.max(0, Math.min(isos.size() - 1, at + dir));
+        setIso(isos.get(at));
+    }
+
+    private void setIso(final int v) {
+        set("iso", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setISOSensitivity(v); } });
+        iso = v;
+        events.onExposureChanged();
+    }
+
+    int iso() { return iso; }
+    int exposureMs() { return Names.exposureMs(n, d); }
+    boolean bulb() { return n == 65535; }
+    String shutterText() { return Names.shutter(n, d); }
+
+    // ---- focusing magnifier
+    void cycleMagnifier() {
+        if (ex == null || mags.isEmpty()) return;
+        magIndex = magIndex + 1 >= mags.size() ? -1 : magIndex + 1;
+        applyMagnifier();
+    }
+
+    void magnifierOff() { if (magIndex >= 0) { magIndex = -1; applyMagnifier(); } }
+    boolean magnified() { return magIndex >= 0; }
+    String magnifierText() { return magIndex < 0 ? "" : "拡大 " + (magIndex + 1) + "/" + mags.size(); }
+
+    void pan(int dx, int dy) {
+        panX = Math.max(-1000, Math.min(1000, panX + dx * 80));
+        panY = Math.max(-1000, Math.min(1000, panY + dy * 80));
+        applyMagnifier();
+    }
+
+    private void applyMagnifier() {
+        try {
+            if (magIndex < 0) ex.stopPreviewMagnification();
+            else ex.setPreviewMagnification(mags.get(magIndex), new Pair<Integer, Integer>(panX, panY));
+        } catch (Throwable t) { Card.log("camera: magnifier: " + t); }
+    }
+
+    void close() {
+        if (ex == null) return;
+        magnifierOff();
+        set("scene back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldScene != null) p.setSceneMode(oldScene); } });
+        set("focus back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldFocus != null) p.setFocusMode(oldFocus); } });
+        set("drive back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldDrive != null) m.setDriveMode(oldDrive); } });
+        set("format back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldFormat != null) m.setPictureStorageFormat(oldFormat); } });
+        if (haveLenr) set("lenr back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(oldLenr); } });
+        setSilent(oldSilent);
+        try { if (review != null && oldReview >= 0) review.setPictureReviewTime(oldReview); ex.setAutoPictureReviewControl(null); } catch (Throwable t) { Card.log("camera: review back: " + t); }
+        try { camera.stopPreview(); } catch (Throwable t) { /* already stopped */ }
+        try { ex.release(); } catch (Throwable t) { Card.log("camera: release: " + t); }
+        ex = null;
+        camera = null;
+    }
+}

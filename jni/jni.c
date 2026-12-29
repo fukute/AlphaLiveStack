@@ -1,0 +1,24 @@
+#include <jni.h>
+#include "core.h"
+#define F(name) Java_com_junkski_livestack_Native_##name
+#define PATH(js) const char *p = (*e)->GetStringUTFChars(e, js, 0); if (!p) return LS_E_MEM; int rc
+#define DONE(js) (*e)->ReleaseStringUTFChars(e, js, p); return rc
+
+JNIEXPORT jint JNICALL F(init)(JNIEnv *e, jclass c, jint bin) { return ls_init(bin); }
+JNIEXPORT void JNICALL F(free)(JNIEnv *e, jclass c) { ls_free(); }
+JNIEXPORT void JNICALL F(reset)(JNIEnv *e, jclass c) { ls_reset(); }
+JNIEXPORT jint JNICALL F(load)(JNIEnv *e, jclass c, jstring s, jint fast) { PATH(s) = ls_load(p, fast); DONE(s); }
+JNIEXPORT jint JNICALL F(stack)(JNIEnv *e, jclass c, jint clip) { return ls_stack(clip); }
+JNIEXPORT jint JNICALL F(darkBegin)(JNIEnv *e, jclass c) { return ls_dark_begin(); }
+JNIEXPORT jint JNICALL F(darkAdd)(JNIEnv *e, jclass c) { return ls_dark_add(); }
+JNIEXPORT jint JNICALL F(darkEnd)(JNIEnv *e, jclass c) { return ls_dark_end(); }
+JNIEXPORT void JNICALL F(darkClear)(JNIEnv *e, jclass c) { ls_dark_clear(); }
+JNIEXPORT jint JNICALL F(darkSave)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_dark_save(p, tag); DONE(s); }
+JNIEXPORT jint JNICALL F(darkLoad)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_dark_load(p, tag); DONE(s); }
+JNIEXPORT jint JNICALL F(saveFits)(JNIEnv *e, jclass c, jstring s, jint ms, jint iso) { PATH(s) = ls_save_fits(p, ms, iso); DONE(s); }
+JNIEXPORT void JNICALL F(info)(JNIEnv *e, jclass c, jintArray a) { jint v[I_COUNT]; ls_info((int *)v);
+    if ((*e)->GetArrayLength(e, a) >= I_COUNT) (*e)->SetIntArrayRegion(e, a, 0, I_COUNT, v); }
+JNIEXPORT jint JNICALL F(render)(JNIEnv *e, jclass c, jobject buf, jint w, jint h, jintArray pa, jint source) {
+    void *d = (*e)->GetDirectBufferAddress(e, buf); jint v[P_COUNT];
+    if (!d || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 2 || (*e)->GetArrayLength(e, pa) < P_COUNT) return LS_E_MEM;
+    (*e)->GetIntArrayRegion(e, pa, 0, P_COUNT, v); return ls_render(d, w, h, (const int *)v, source); }

@@ -1,0 +1,42 @@
+/* AlphaLiveStack core: ARW decode, star registration, stacking, rendering.
+ * Freestanding C (only a few libc calls), integer hot loops: the camera's
+ * Cortex-A5 is driven with the soft-float ABI, so no VFP/NEON is assumed. */
+#ifndef LS_CORE_H
+#define LS_CORE_H
+#include <stdint.h>
+
+#define LS_OK          0
+#define LS_E_OPEN     -1
+#define LS_E_FORMAT   -2   /* not an ARW we can read */
+#define LS_E_SHORT    -3   /* file not complete yet */
+#define LS_E_MEM      -4
+#define LS_E_SIZE     -5   /* size differs from the current stack */
+#define LS_R_STARS    10   /* rejected: not enough stars */
+#define LS_R_MATCH    11   /* rejected: could not align */
+#define LS_R_CLOUD    12   /* rejected: transparency dropped */
+
+/* pedestal in 16-bit units, keeps noise below black from clipping */
+#define PED 4096
+
+enum { P_STRETCH, P_BLACK, P_SAT, P_RGAIN, P_BGAIN, P_BG, P_NR, P_ZOOM,
+       P_PANX, P_PANY, P_NIGHT, P_DEPTH4, P_COUNT };
+
+enum { I_FRAMES, I_REJECTED, I_STARS, I_MATCHED, I_FWHM10, I_DX10, I_DY10,
+       I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_COUNT };
+
+int  ls_init(int bin);                       /* 4 or 8 */
+void ls_free(void);
+void ls_reset(void);
+int  ls_load(const char *path, int fast);    /* decode + bin into the current frame */
+int  ls_stack(int clip);                     /* register the current frame and add it */
+int  ls_dark_begin(void);
+int  ls_dark_add(void);                      /* add the current frame (loaded w/o dark) to the master dark */
+int  ls_dark_end(void);
+void ls_dark_clear(void);
+int  ls_dark_save(const char *path, int tag);
+int  ls_dark_load(const char *path, int tag);
+void ls_info(int *out);
+int  ls_render(uint16_t *dst565, int dw, int dh, const int *p, int source); /* source 0 stack, 1 current frame */
+int  ls_save_fits(const char *path, int exptime_ms, int iso);
+void ls_test_transform(int *out4);           /* a,b (Q16), tx,ty (Q16) of the last match */
+#endif

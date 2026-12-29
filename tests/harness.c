@@ -1,0 +1,44 @@
+/* Loads liblivestack.so the way Dalvik does and calls it through JNI. Runs natively or under qemu-arm. */
+#include <jni.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <time.h>
+static const char *JNICALL gs(JNIEnv *e, jstring s, jboolean *c) { return (const char *)s; }
+static void JNICALL rs(JNIEnv *e, jstring s, const char *c) {}
+static jsize JNICALL al(JNIEnv *e, jarray a) { return ((int *)a)[0]; }
+static void JNICALL gi(JNIEnv *e, jintArray a, jsize o, jsize n, jint *b) { memcpy(b, (int *)a + 1 + o, n * 4); }
+static void JNICALL si(JNIEnv *e, jintArray a, jsize o, jsize n, const jint *b) { memcpy((int *)a + 1 + o, b, n * 4); }
+static void *JNICALL da(JNIEnv *e, jobject b) { return b; }
+static jlong JNICALL dc(JNIEnv *e, jobject b) { return 1 << 30; }
+static void *lib; static void *sym(const char *n) { char b[128]; sprintf(b, "Java_com_junkski_livestack_Native_%s", n); void *p = dlsym(lib, b); if (!p) { puts(dlerror()); exit(1); } return p; }
+#define J(n, r, ...) ((r (*)(JNIEnv *, jclass, ##__VA_ARGS__))sym(#n))
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static void ppm(const char *f, unsigned short *b, int w, int h) { FILE *o = fopen(f, "wb"); fprintf(o, "P6 %d %d 255\n", w, h);
+    for (int i = 0; i < w * h; i++) { int v = b[i]; fputc((v >> 11) * 255 / 31, o); fputc(((v >> 5) & 63) * 255 / 63, o); fputc((v & 31) * 255 / 31, o); } fclose(o); }
+int main(int c, char **v) {
+    struct JNINativeInterface_ t; memset(&t, 0, sizeof t); t.GetStringUTFChars = gs; t.ReleaseStringUTFChars = rs; t.GetArrayLength = al;
+    t.GetIntArrayRegion = gi; t.SetIntArrayRegion = si; t.GetDirectBufferAddress = da; t.GetDirectBufferCapacity = dc; JNIEnv env = &t, *e = &env;
+    lib = dlopen(v[1], RTLD_NOW); if (!lib) { puts(dlerror()); return 1; }
+    int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2000 * 1000 * 2);
+    printf("init %d\n", J(init, jint, jint)(e, 0, bin));
+    if (n > 0) { /* dark */
+        printf("darkLoad(missing) %d\n", J(darkLoad, jint, jstring, jint)(e, 0, (jstring)"/nope", 1));
+        J(darkBegin, jint)(e, 0); for (int i = 1; i <= 3; i++) { sprintf(p, "%s/DARK%04d.ARW", v[2], i); int r = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), a = J(darkAdd, jint)(e, 0); printf("dark %d %d\n", r, a); }
+        printf("darkEnd %d\n", J(darkEnd, jint)(e, 0)); sprintf(p, "%s/DARK.DAT", v[2]); printf("save %d\n", J(darkSave, jint, jstring, jint)(e, 0, (jstring)p, 42));
+        J(darkClear, void)(e, 0); printf("reload wrong tag %d, right tag %d\n", J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 7), J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 42)); }
+    int P[13] = { 12, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0 };
+    for (int i = 1; i <= n; i++) { sprintf(p, "%s/DSC%05d.ARW", v[2], i); if (i == n - 1 && getenv("SNAP")) ppm("out/view_preflip.ppm", fb, 640, 480);
+        if (i == n && n > 10) sprintf(p, "%s/CLOUD001.ARW", v[2]);
+        double a = now(); int r = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast); double b = now(); int s = J(stack, jint, jint)(e, 0, 1); double d = now();
+        int q = J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); double f = now(); J(info, void, jintArray)(e, 0, (jintArray)info);
+        printf("%2d load %d stack %d render %d | n %d rej %d stars %d match %d fwhm %.1f d %.1f,%.1f rot %.3f bg %d sig %.1f hot %d | %.0f %.0f %.0f ms\n", i, r, s, q, info[1], info[2], info[3], info[4], info[5] / 10., info[6] / 10., info[7] / 10., info[8] / 1000., info[9], info[10] / 10., info[14], b - a, d - b, f - d);
+        if (i == 1) ppm("out/view1.ppm", fb, 640, 480); }
+    if (n) { ppm("out/view.ppm", fb, 640, 480); P[8] = 2; J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); ppm("out/zoom.ppm", fb, 640, 480); P[8] = 1; P[7] = 0; P[6]=0;
+        J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, info[11], info[12], (jintArray)P, 0); ppm("out/full.ppm", fb, info[11], info[12]);
+        printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/st.fit", 80000, 12800)); }
+    else { sprintf(p, "%s/DSC00001.ARW", v[2]); J(darkBegin, jint)(e, 0); printf("load %d add %d end %d save %d\n", J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), J(darkAdd, jint)(e, 0), J(darkEnd, jint)(e, 0), J(darkSave, jint, jstring, jint)(e, 0, (jstring)"out/bin.dat", 1));
+        printf("bad file %d, missing %d\n", J(load, jint, jstring, jint)(e, 0, (jstring)v[1], 0), J(load, jint, jstring, jint)(e, 0, (jstring)"/nope", 0)); }
+    J(free, void)(e, 0); free(fb); return 0;
+}

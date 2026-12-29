@@ -1,0 +1,76 @@
+# Developer notes
+
+**English** | [日本語](../DEVELOPMENT.md)
+
+## Structure
+
+| Place | Contents |
+|---|---|
+| `jni/core.c` | the image engine (C): ARW decoding, star detection, alignment, stacking, display processing, FITS |
+| `jni/softfp.c` | floating point and division helpers (no VFP is used) |
+| `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting |
+| `stubs/` | declarations of Sony's classes (to compile only, not in the APK) |
+| `tools/` | setting up a Mac, finding the build tools, installing on the camera; `tools/dev` remakes generated files |
+| `tests/` | see Tests |
+
+## Build environment
+
+| Tool | For | Version `setup_mac.sh` installs |
+|---|---|---|
+| JDK 17 or 21 | javac | openjdk@21 (Android Studio's own will do) |
+| Android SDK | aapt, d8, zipalign, apksigner | platforms;android-34, build-tools;34.0.0 |
+| Android NDK | clang and ld.lld for ARM | 27.2.12479018 |
+
+When they are not found, set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` (or `CLANG` and `LLD`).
+
+On Linux, install the SDK and NDK, or build with the packages of Ubuntu 24.04 alone:
+
+```bash
+sudo apt install openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign libandroid-23-java clang lld
+./build.sh
+```
+
+Neither ndk-build nor Gradle is used. Today's NDK no longer supports Android 2.3 or armeabi (without VFP), so the engine is
+compiled with clang directly and linked against a stand-in for the C library that only has the names (`jni/libcstub.c`). It
+calls nine functions.
+
+After adding characters to the app's texts, remake the font with `python3 tools/dev/assets.py` (Linux, with VL Gothic,
+fonttools, pillow and numpy).
+
+## Processing
+
+1. The app takes a shot and waits for its ARW on the card (apps cannot get the live view's pixels)
+2. cRAW to 14 bits → isolated hot pixels out → 4×4 binning to RGB 1060×708 → dark subtraction
+3. Background and noise are measured in cells of 64 pixels; up to 80 stars are found, trails left out
+4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
+5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
+6. Display: a quadratic surface is fitted to the background and subtracted (the bright side is rejected, so nebulae stay) → white
+   balance → colour matrix → automatic stretch
+
+It uses about 20 MB of memory, and falls back to 8×8 binning when there is less.
+
+## Tests
+
+```bash
+python3 -m pip install numpy rawpy
+tests/run.sh     # the engine
+tests/app.sh     # the whole app on a simulated camera
+```
+
+* `tests/run.sh`: simulated ARW files with a satellite, cloud, a meridian flip, hot pixels and light pollution; alignment and
+  rejection are compared with the truth, decoding with LibRaw. On Linux with `qemu-user` and `gcc-arm-linux-gnueabi`, the very
+  library of the APK is run too
+* `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
+  saving and putting settings back. Screens are written to `out/screen_*.png`
+
+GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
+
+## What was checked, and what only a camera can tell
+
+Checked on computers: what the tests above cover.
+
+Not known yet:
+
+* how Sony's API behaves (when the end of a shot is reported, silent shooting, the magnifier, the high colour depth display)
+* time per frame, reading speed of the card, memory available to apps
+* HDMI output, heat and battery life in continuous shooting
