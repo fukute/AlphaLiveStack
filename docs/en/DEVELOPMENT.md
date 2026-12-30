@@ -60,6 +60,7 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/run.sh`: simulated ARW files with a satellite, cloud, a meridian flip, hot pixels and light pollution; alignment and
   rejection are compared with the truth, decoding with LibRaw. On Linux with `qemu-user` and `gcc-arm-linux-gnueabi`, the very
   library of the APK is run too
+* `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
   saving and putting settings back. Screens are written to `out/screen_*.png`
 

@@ -56,6 +56,7 @@ tests/app.sh     # アプリ全体を模擬カメラで通し運転
 
 * `tests/run.sh`：衛星・雲・子午線反転・ホットピクセル・光害を入れた模擬 ARW で、位置合わせと除外を正解と比べます。解凍は
   LibRaw と比べます。Linux に `qemu-user`・`gcc-arm-linux-gnueabi` があれば、APK に入れるライブラリそのものも実行します
+* `tests/check_apk.py`：できた APK が Android 2.3.7 で読める形か（dex の版、ELF のセグメント・再配置・依存）を調べます
 * `tests/app.sh`：Android とソニー API の代用品（`tests/fake`）の上でアプリを動かし、撮影の失敗・フォルダの繰り上がり・ダーク・
   保存・設定の復元まで確かめます。画面は `out/screen_*.png` に出ます
 

@@ -25,6 +25,7 @@ jobs:
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet numpy rawpy
       - run: ./build.sh
+      - run: python tests/check_apk.py
       - run: tests/run.sh
       - run: tests/app.sh
       - run: tools/install_camera.sh setup
@@ -49,6 +50,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet numpy rawpy
+      - run: python tests/check_apk.py
       - run: tests/run.sh
       - run: tests/app.sh
       - run: tools/install_camera.sh setup
