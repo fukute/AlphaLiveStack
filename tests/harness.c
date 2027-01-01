@@ -45,6 +45,19 @@ int main(int c, char **v) {
         if (getenv("HOLD")) { P[18] = atoi(getenv("HOLD")); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); }
         ppm("out/live.ppm", fb, 640, 480); printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/live.fit", 1000, 12800));
         J(free, void)(e, 0); free(fb); free(px); return 0; }
+    if (!strcmp(v[2], "mix")) {             /* harness lib mix simdir livedir rounds: from RAWs to the live view and back, as when the mode is changed */
+        int P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 }, o[6] = { 5 }, H[513] = { 512 }, w = 640, h = 424, bad = 0; char q[300]; unsigned char *px = malloc(w * h * 4); unsigned short *fb = malloc(640 * 480 * 2); J(init, jint, jint)(e, 0, 4);
+        for (int k = 0; k < atoi(v[5]); k++) {
+            J(reset, void)(e, 0); J(darkClear, void)(e, 0);
+            for (int i = 1; i <= 3; i++) { sprintf(q, "%s/DSC%05d.ARW", v[3], i); if (J(load, jint, jstring, jint)(e, 0, (jstring)q, 0)) bad++; J(stack, jint, jint)(e, 0, 5); P[17] = i & 1; if (J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0)) bad++; }
+            J(histogram, void, jintArray)(e, 0, (jintArray)H); if (J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/mix.fit", 1000, 800)) bad++;
+            sprintf(q, "%s/%03d.rgba", v[4], k); FILE *f = fopen(q, "rb"); if (!f || fread(px, 4, w * h, f) != w * h) { puts(q); return 1; } fclose(f);
+            if (k & 1) J(focus, jint, jobject, jint, jint, jintArray)(e, 0, (jobject)px, w, h, (jintArray)o);
+            J(reset, void)(e, 0); J(darkClear, void)(e, 0); P[17] = 0; if (k & 1) J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0);
+            for (int i = 0; i < 4; i++) { if (J(liveAdd, jint, jobject, jint, jint)(e, 0, (jobject)px, w, h) || J(liveAdd, jint, jobject, jint, jint)(e, 0, (jobject)px, w, h) || J(liveEnd, jint)(e, 0)) bad++; J(stack, jint, jint)(e, 0, 5); if (J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0)) bad++; }
+            if (k % 3 == 1) J(liveAdd, jint, jobject, jint, jint)(e, 0, (jobject)px, w, h);       /* left half done */
+        }
+        printf("mix %d\n", bad); J(free, void)(e, 0); free(px); free(fb); return bad; }
     if (!strcmp(v[2], "focus")) {           /* harness lib focus w h times a.rgba b.rgba ...: each shown so many times, as a still live view would */
         int w = atoi(v[3]), h = atoi(v[4]), o[6] = { 5 }; unsigned char *px = malloc(w * h * 4); J(init, jint, jint)(e, 0, 4);
         for (int i = 6; i < c; i++) { FILE *f = fopen(v[i], "rb"); if (!f || fread(px, 4, w * h, f) != w * h) { puts(v[i]); return 1; } fclose(f); int r = 0; double a = now(); for (int k = 0; k < atoi(v[5]); k++) r |= J(focus, jint, jobject, jint, jint, jintArray)(e, 0, (jobject)px, w, h, (jintArray)o);

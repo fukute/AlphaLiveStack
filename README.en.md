@@ -91,7 +91,7 @@ First choose Live stack, Storage stack or Live stack view under Mode in the menu
 | Wheel | ISO | saturation | select |
 | Trash | leave the app | stop → again: save and back to standby | back |
 | Playback | saved pictures | save FITS and JPEG | |
-| C1 | open / close focus assist | open / close histogram and levels | |
+| C1 (can be changed) | open / close focus assist | open / close histogram and levels | |
 | Fn | text on / off | same | |
 
 First steps:
@@ -145,7 +145,13 @@ or aperture always begins a new stack.
 
 ### Histogram and levels
 
-Press C1 on the stack screen, or choose Histogram and levels in the menu. Up and down choose a slider, left, right and the dials move
+Press C1 on the stack screen, or choose Histogram and levels in the menu. For another key choose Setup → Histogram key, press Centre and
+then the key you want (C2, Fn, AF/MF ...). What Fn or Playback did before moves to C1.
+
+In Live stack with exposures shorter than 4 seconds no shots are taken while the histogram or the menu is open ("Paused", top left).
+Shooting goes on when you close it. Longer exposures go on meanwhile.
+
+Up and down choose a slider, left, right and the dials move
 it, Centre puts it back. Graph, the last row, chooses what the histogram draws as lines: RGB, the overall brightness, R, G or B.
 
 | Slider | What it does |

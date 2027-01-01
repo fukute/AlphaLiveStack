@@ -124,17 +124,17 @@ final class Osd extends View {
         if (sliders != null && menu == null) drawLevels(c);
         if (focus != null && menu == null) drawFocus(c);
         if (centre.length() > 0 && menu == null && sliders == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
+        if (cardTitle != null && menu == null) drawCard(c);
+        if (menu != null) drawMenu(c);
         if (message.length() > 0) {
-            int up = (sliders != null || focus != null) && menu == null ? 82 : 0;
+            int up = menu != null ? 24 : sliders != null || focus != null ? 82 : 0;
             float size = fit(message, 19, 606), tw;
             text.setTextSize(size);
             tw = text.measureText(message);
-            fill.setColor(0xd0000000);
+            fill.setColor(menu == null ? 0xd0000000 : 0xff000000);
             c.drawRect(320 - tw / 2 - 14, 402 - up, 320 + tw / 2 + 14, 436 - up, fill);
             say(c, message, 320, 426 - up, size, 0xffffe080, Paint.Align.CENTER);
         }
-        if (cardTitle != null && menu == null) drawCard(c);
-        if (menu != null) drawMenu(c);
         c.restore();
     }
 

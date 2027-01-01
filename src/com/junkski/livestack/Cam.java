@@ -1,6 +1,7 @@
 package com.junkski.livestack;
 
 import android.hardware.Camera;
+import android.os.SystemClock;
 import android.util.Pair;
 import android.view.SurfaceHolder;
 
@@ -165,6 +166,8 @@ final class Cam {
             ex.setShutterListener(new CameraEx.ShutterListener() {
                 public void onShutter(int status, CameraEx c) {
                     endShot();                       // at once and in the callback itself, as the apps known to work do
+                    exposedAt = SystemClock.uptimeMillis();
+                    busyUntil = exposedAt + (status == 0 ? WRITES : 800);
                     events.onShutter(status);
                 }
             });
@@ -185,7 +188,7 @@ final class Cam {
         } catch (Throwable t) { Card.log("camera: aperture listener: " + t); }
         try {
             ex.setStoreImageCompleteListener(new CameraEx.StoreImageCompleteListener() {
-                public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName); }
+                public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { if (exposedAt >= startedAt) busyUntil = SystemClock.uptimeMillis() + 50; events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName); }
             });
         } catch (Throwable t) { Card.log("camera: store listener: " + t); }
     }
@@ -196,16 +199,38 @@ final class Cam {
         try { camera.startPreview(); } catch (Throwable t) { Card.log("camera: start preview: " + t); }
     }
 
+    /** how long a shot may take to get onto the card when the camera does not say that it is there */
+    private static final int WRITES = 6000;
+    private volatile long busyUntil, startedAt, exposedAt;
+
+    /** it exposes or writes a shot: no other orders now. Settings and previews at that time can make the whole camera restart */
+    boolean busy() { return SystemClock.uptimeMillis() < busyUntil; }
+
+    /** ends an exposure before its time; the camera says when it has, or is given a while */
+    void cancel() { endShot(); busyUntil = Math.min(busyUntil, SystemClock.uptimeMillis() + WRITES); }
+
+    /** before closing. The camera's word comes through the thread that waits here, so this goes by the time writing takes (1.3 to 1.6 s) */
+    private void letItWrite() {
+        if (!busy()) return;
+        long t = SystemClock.uptimeMillis();
+        if (startedAt > exposedAt) { endShot(); exposedAt = t; }
+        SystemClock.sleep(Math.max(0, exposedAt + 2200 - t));
+        Card.logNow("camera: waited " + (SystemClock.uptimeMillis() - t) + " ms for the last shot");
+    }
+
     /** false when the camera would not take the order */
     boolean shoot() {
         if (ex == null) return false;
+        long before = busyUntil;
+        startedAt = SystemClock.uptimeMillis();
+        busyUntil = startedAt + exposureMs() + 12000;
         // CameraEx's own call is the one other camera apps use. It refuses without a running preview; the plain
         // Android call does not, but must never be used with RAW alone.
         try {
             if (refusals >= 2 && !rawOnly) camera.takePicture(null, null, null); else ex.burstableTakePicture();
             refusals = 0;
             return true;
-        } catch (Throwable t) { refusals++; Card.log("camera: shot refused: " + t); return false; }
+        } catch (Throwable t) { busyUntil = before; refusals++; Card.log("camera: shot refused: " + t); return false; }
     }
 
     /** the release of the shutter button; the camera keeps shooting-state until it hears it */
@@ -299,6 +324,7 @@ final class Cam {
 
     void close() {
         if (ex == null) return;
+        letItWrite();
         magnifierOff();
         set("scene back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldScene != null) p.setSceneMode(oldScene); } });
         set("focus back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldFocus != null) p.setFocusMode(oldFocus); } });

@@ -144,6 +144,14 @@ written to `LOG.TXT`.
   camera had been up for long (95 minutes, 3.7 hours); it has not happened right after a restart. When closed in the middle of a shot, 0.9.1
   writes logcat (events too) and dmesg to `CLOSED1.TXT` at once and to `CLOSED2.TXT` 3 s later, and the time since the shutter and the
   battery level to `LOG.TXT`
+* With 0.9, changing from Live stack to Live stack view while shooting brought the app down (its log has not been seen). On the simulated
+  camera the app turned out to restart the preview, change settings and open the live view while the camera exposed or wrote a shot. 0.10
+  tells from the shutter's and the card's events whether the camera is free (`Cam.busy()`) and holds its orders until then (`settle`,
+  `liveSoon` and `shootSoon` in `MainActivity`). Closing the app in the middle of a shot also gives it up to 2.2 s to write. The simulated
+  camera fails when it gets an order at such a time (`midShot` in `tests/app.sh`)
+* With 0.9 and short exposures the histogram vanished while shooting and could not be used (cause not established; the screen probably goes
+  dark for each shot). Besides, a new picture for a slider had to queue behind the frames that waited. 0.10 takes no short shots while it is
+  open (`resting`) and also draws between frames (`attend`)
 
 Not known yet: what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,

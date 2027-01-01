@@ -174,7 +174,18 @@ final class Engine {
         } });
     }
 
+    /** While the user moves a slider the picture follows that, and frames that wait go on waiting. */
+    private void attend() {
+        long t = SystemClock.uptimeMillis();
+        while (redraw || SystemClock.uptimeMillis() - changed < 700) {
+            if (redraw) renderNow(true); else SystemClock.sleep(20);
+            if (SystemClock.uptimeMillis() - t > 8000) break;
+        }
+    }
+
     private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
+        attend();
+        if (gen != generation) return;
         long t0 = SystemClock.uptimeMillis();
         if (bin == 4 && info()[Native.I_FRAMES] == 0) {                  // about 20 MB for a whole α7S frame
             int kb = Diag.availableKb();
@@ -204,7 +215,7 @@ final class Engine {
         if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
         frame(r, (int) (t2 - t0));
         if (talk) Card.log("> render");
-        boolean skip = pending > 1 && t2 - drawn < 12000;                // behind: count the next frame first, draw later
+        boolean skip = pending > 1 && t2 - drawn < 12000 && !redraw && changed < drawn;      // behind: count the next frame first, draw later
         if (!skip) { renderNow(); drawn = SystemClock.uptimeMillis(); }
         webNow();
         int[] in = info();
@@ -316,6 +327,8 @@ final class Engine {
     void stopLive() { liveWanted = false; }
     /** the camera is still handing out live-view pictures: no shots until it has stopped */
     boolean liveOpen() { return liveOpen; }
+    /** it is open, or about to be, and not to be closed soon */
+    boolean liveOn() { return liveWanted; }
     /** waits for that; the step under way has to end first */
     void awaitLiveClosed() {
         long t = SystemClock.uptimeMillis();
