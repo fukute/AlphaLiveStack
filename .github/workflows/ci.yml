@@ -28,6 +28,7 @@ jobs:
       - run: python tests/check_apk.py
       - run: tests/run.sh
       - run: tests/app.sh
+      - run: CAMERA_VOLUMES=out/card tools/camera_debug.sh card
       - run: tools/install_camera.sh setup
 
   mac:
@@ -61,6 +62,7 @@ jobs:
       - run: python tests/check_apk.py
       - run: tests/run.sh
       - run: tests/app.sh
+      - run: CAMERA_VOLUMES=out/card tools/camera_debug.sh card
       - run: tools/install_camera.sh setup
       - uses: actions/upload-artifact@v4
         with:

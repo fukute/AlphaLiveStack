@@ -23,7 +23,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     // menu rows
     private static final int M_START = 0, M_STRETCH = 1, M_BLACK = 2, M_SAT = 3, M_RED = 4, M_BLUE = 5, M_BG = 6, M_NR = 7, M_CLIP = 8,
-            M_FAST = 9, M_SILENT = 10, M_INTERVAL = 11, M_NIGHT = 12, M_DEPTH = 13, M_DARK = 14, M_SAVE = 15, M_REPLAY = 16, M_EXIT = 17, M_COUNT = 18;
+            M_FAST = 9, M_LIGHT = 10, M_SILENT = 11, M_INTERVAL = 12, M_NIGHT = 13, M_DEPTH = 14, M_DARK = 15, M_SAVE = 16, M_REPLAY = 17, M_EXIT = 18, M_COUNT = 19;
 
     private final Handler h = new Handler();
     private Engine engine;
@@ -35,7 +35,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private boolean surface, menuOpen, resumed;
 
     private final int[] view = { 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 1 };      // Native.P_*
-    private boolean clip, fast, silent;
+    private boolean clip, fast, silent, light;
     private int interval, replay;
 
     // shooting loop
@@ -48,7 +48,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     // ------------------------------------------------------------------ life cycle
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        Card.log("---- AlphaLiveStack 0.1, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, free card " + Card.freeMb() + " MB, api " + android.os.Build.VERSION.SDK);
+        Card.uiThread();
+        Diag.catchExceptions();
+        boolean bad = Diag.endedBadly();
+        Card.log("---- AlphaLiveStack 0.2, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
+        Card.updateFree();
+        Diag.report(bad);
         prefs = getPreferences(MODE_PRIVATE);
         String[] keys = { "stretch", "black", "sat", "red", "blue", "bg", "nr" };
         for (int i = 0; i < keys.length; i++) view[i] = prefs.getInt(keys[i], view[i]);
@@ -59,7 +64,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         interval = prefs.getInt("interval", 0) % INTERVALS.length;
         replay = prefs.getInt("replay", 0) % REPLAYS.length;
 
-        engine = new Engine(this);
+        light = prefs.getBoolean("light", false);
+
+        engine = new Engine(this, light ? 8 : 4);
         engine.setOptions(fast, clip);
         engine.render(view);
         FrameLayout f = new FrameLayout(this);
@@ -70,11 +77,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         osd = new Osd(this, engine);
         f.addView(osd);
         setContentView(f);
+        if (bad) message("前回は途中で終了しました。記録: LIVESTK/LOG.TXT");
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        Card.log("resume");
         Intent i = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
         i.putExtra("package_name", getComponentName().getPackageName());
         i.putExtra("class_name", getComponentName().getClassName());
@@ -104,7 +113,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         String[] keys = { "stretch", "black", "sat", "red", "blue", "bg", "nr" };
         for (int i = 0; i < keys.length; i++) e.putInt(keys[i], view[i]);
         e.putInt("night", view[Native.P_NIGHT]).putBoolean("clip", clip).putBoolean("fast", fast).putBoolean("silent", silent)
-                .putInt("interval", interval).putInt("replay", replay).commit();
+                .putInt("interval", interval).putInt("replay", replay).putBoolean("light", light).commit();
+        Card.logNow(Diag.CLOSED);
     }
 
     @Override protected void onDestroy() { engine.quit(); super.onDestroy(); }
@@ -194,6 +204,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (engine.pending() >= MAX_PENDING) { h.postDelayed(next, 300); return; }    // the card or the engine is behind
         long free = Card.freeMb();
         if (free >= 0 && free < MIN_FREE_MB) { stopShooting(); message("カードの空きが少ないため停止しました"); refresh(); return; }
+        Card.log("shoot: " + cam.shutterText() + " iso " + cam.iso() + (state == DARK ? " dark" : ""));
         if (!cam.shoot()) { failed(); return; }
         exposing = true;
         shotAt = SystemClock.uptimeMillis();
@@ -225,6 +236,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     public void onShutter(final int status) { h.post(new Runnable() { public void run() { shutterDone(status); } }); }
 
     private void shutterDone(int status) {
+        Card.log("shoot: shutter " + status + (exposing ? "" : " (not expected)"));
         if (cam != null) cam.endShot();
         if (!exposing) return;
         exposing = false;
@@ -238,6 +250,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (shooting) h.postDelayed(next, wait);
         refresh();
     }
+
+    public void onStored(int status, String folder, String file) { engine.stored(status, folder, file); }
 
     public void onExposureChanged() { h.post(new Runnable() { public void run() { refresh(); } }); }
 
@@ -273,6 +287,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private final Runnable tick = new Runnable() { public void run() {
         if (SystemClock.uptimeMillis() - batteryAt > 20000 || batteryAt == 0) {
             batteryAt = SystemClock.uptimeMillis();
+            Card.updateFree();
             Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (i != null) battery = "電池" + i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)) + "%";
         }
@@ -332,6 +347,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         r[M_NR] = row("ノイズ低減", "" + view[Native.P_NR]);
         r[M_CLIP] = row("衛星・飛行機の除去", onOff(clip));
         r[M_FAST] = row("RAW読込", fast ? "高速" : "高画質");
+        r[M_LIGHT] = row("解像度", light ? "軽量(1/2)" : "標準");
         r[M_SILENT] = row("サイレント撮影", cam != null && !cam.canBeSilent() ? "非対応" : onOff(silent));
         r[M_INTERVAL] = row("撮影間隔", interval == 0 ? "連続" : INTERVALS[interval] + "秒");
         r[M_NIGHT] = row("赤色の夜間表示", onOff(view[Native.P_NIGHT] != 0));
@@ -355,6 +371,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case M_NR: view[Native.P_NR] = step(view[Native.P_NR], d, 0, 3); break;
             case M_CLIP: clip = !clip; engine.setOptions(fast, clip); refresh(); return;
             case M_FAST: fast = !fast; engine.setOptions(fast, clip); refresh(); return;
+            case M_LIGHT:
+                if (state != LIVE) { message("スタックを終えてから変更してください"); return; }
+                light = !light;
+                engine.setBinning(light ? 8 : 4);
+                refresh();
+                return;
             case M_SILENT: silent = !silent; if (cam != null && !exposing) cam.setSilent(silent); else silent = !silent; refresh(); return;
             case M_INTERVAL: interval = step(interval, d, 0, INTERVALS.length - 1); refresh(); return;
             case M_NIGHT: view[Native.P_NIGHT] ^= 1; break;
@@ -423,11 +445,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 if (state != DARK) { menuOpen = !menuOpen; refresh(); }
                 return true;
             case ScalarInput.ISV_KEY_S2:
+                Card.log("key shutter");
                 if (menuOpen) menuOpen = false;
                 if (state == STACK && shooting) stopShooting(); else if (state != DARK) startStack();
                 refresh();
                 return true;
-            case ScalarInput.ISV_KEY_DELETE: case ScalarInput.ISV_KEY_SK2: back(); return true;
+            case ScalarInput.ISV_KEY_DELETE: case ScalarInput.ISV_KEY_SK2: Card.log("key trash"); back(); return true;
             case ScalarInput.ISV_KEY_FN: osd.showText = !osd.showText; osd.invalidate(); return true;
             case ScalarInput.ISV_KEY_PLAY: case ScalarInput.ISV_KEY_CUSTOM1: if (state == STACK) engine.save(false); return true;
             default: Card.log("key " + scan); return false;

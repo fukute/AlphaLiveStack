@@ -38,9 +38,11 @@ final class Engine {
     private volatile boolean fast, clip = true;
     private File last;                    // find thread only
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
-    private int totalMs, lastIso, darkCount, bin = 4;
+    private int totalMs, lastIso, darkCount, bin, seen;
+    private volatile int stored;          // shots the camera has reported as saved, since markNewest
+    private int expected;                 // find thread only
 
-    Engine(Listener l) {
+    Engine(Listener l, final int binning) {
         listener = l;
         findThread = new HandlerThread("finder");
         findThread.start();
@@ -49,13 +51,26 @@ final class Engine {
         workThread.start();
         work = new Handler(workThread.getLooper());
         work.post(new Runnable() { public void run() {
-            try { ready = Native.init(4) == Native.OK; } catch (Throwable t) { Card.log("engine: " + t); }
+            try {
+                Native.crashFile(new File(Card.dir(), "CRASH.TXT").getPath());
+                bin = binning;
+                ready = Native.init(bin) == Native.OK;
+            } catch (Throwable t) { Card.log("engine: " + t); }
             if (!ready) say("画像処理エンジンを読み込めません");
         } });
     }
 
     int pending() { return pending; }
     void setOptions(boolean fastRead, boolean reject) { fast = fastRead; clip = reject; }
+
+    /** 4 or 8; empties the stack */
+    void setBinning(final int b) {
+        generation++;
+        work.post(new Runnable() { public void run() { if (ready) { bin = b; ready = Native.init(b) == Native.OK; Card.log("engine: binning " + b); } } });
+    }
+
+    /** the camera says a shot is on the card */
+    synchronized void stored(int status, String folder, String file) { stored++; Card.log("camera: stored " + folder + "/" + file + " status " + status); }
 
     private void say(final String s) { Card.log("ui: " + s); ui.post(new Runnable() { public void run() { listener.onMessage(s); } }); }
     private synchronized void addPending(int v) { pending += v; }
@@ -65,6 +80,7 @@ final class Engine {
     /** remembers the newest RAW on the card, then runs {@code then} on the UI thread: shots are looked for from there */
     void markNewest(final Runnable then) { find.post(new Runnable() { public void run() {
         last = Card.newest();
+        stored = expected = 0;
         Card.log("finder: newest is " + last);
         ui.post(then);
     } }); }
@@ -74,9 +90,11 @@ final class Engine {
         final int gen = generation;
         addPending(1);
         find.post(new Runnable() { public void run() {
+            expected++;
             final File f = gen == generation ? waitForFile(gen) : null;
             if (f == null) { addPending(-1); if (gen == generation) say("撮影したRAWがカードに見つかりません"); return; }
             last = f;
+            waitUntilStored(f, gen);
             process(f, exposureMs, iso, dark, gen);
         } });
     }
@@ -89,12 +107,20 @@ final class Engine {
                 if (next != null) { File f = new File(last.getParentFile(), next); if (f.length() > 0) return f; }
             }
             if (last == null || SystemClock.uptimeMillis() > scan) {      // a gap in the numbers, or a new folder
-                for (File f : Card.newestRaws(4)) if (last == null || newer(f, last)) return f;
+                for (File f : Card.newestRaws(4)) if (f.length() > 0 && (last == null || newer(f, last))) return f;
                 scan = SystemClock.uptimeMillis() + 3000;
             }
             SystemClock.sleep(150);
         }
         return null;
+    }
+
+    /** A file can have its full length before its contents: wait for the camera's word, or a while when it never gives one */
+    private void waitUntilStored(File f, int gen) {
+        long start = SystemClock.uptimeMillis();
+        while (gen == generation && stored < expected && SystemClock.uptimeMillis() - start < (stored > 0 ? 5000 : 2000)) SystemClock.sleep(50);
+        Card.log("finder: " + f + " " + f.length() + " bytes, waited " + (SystemClock.uptimeMillis() - start) + " ms, stored " + stored + "/" + expected);
+        synchronized (this) { if (stored > 0 && stored < expected) stored = expected; }      // one was never reported: do not wait for it again
     }
 
     private static boolean newer(File a, File b) {
@@ -126,9 +152,11 @@ final class Engine {
     private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
         long t0 = SystemClock.uptimeMillis();
         int r = Native.E_SHORT;
+        boolean talk = seen++ < 3;                                       // the first frames step by step: this is where a run dies
+        if (talk) Card.log("> load " + f.getName() + Diag.memory());
         for (int i = 0; i < 60 && gen == generation; i++) {              // the camera may still be writing it
             r = Native.load(f.getPath(), fast ? 1 : 0);
-            if (r != Native.E_SHORT && r != Native.E_OPEN) break;
+            if (r != Native.E_SHORT && r != Native.E_OPEN && (r != Native.E_FORMAT || i >= 8)) break;
             SystemClock.sleep(250);
         }
         if (r == Native.E_MEM && bin == 4) {                             // little memory left: half the resolution
@@ -141,10 +169,12 @@ final class Engine {
         if (gen != generation) return;
         if (r != Native.OK) { Card.log("engine: load " + f + " = " + r); frame(r, 0); return; }
         if (dark) { addDark(exposureMs, iso); return; }
+        if (talk) Card.log("> stack" + Diag.memory());
         r = Native.stack(clip ? 1 : 0);
         long t2 = SystemClock.uptimeMillis();
         if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
         frame(r, (int) (t2 - t0));
+        if (talk) Card.log("> render");
         renderNow();
         int[] in = info();
         Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
@@ -185,7 +215,7 @@ final class Engine {
             totalMs = 0;
             Native.reset();
             Native.darkClear();
-            int tag = Names.darkTag(exposureMs, iso);
+            int tag = Names.darkTag(exposureMs, iso, bin);
             File f = Card.dark(tag);
             int r = f.exists() ? Native.darkLoad(f.getPath(), tag) : Native.E_OPEN;
             if (r != Native.OK) Native.darkClear();
@@ -209,7 +239,7 @@ final class Engine {
         boolean ok = true;
         if (darkCount >= DARK_SHOTS) {
             darkRun = false;
-            int tag = Names.darkTag(exposureMs, iso);
+            int tag = Names.darkTag(exposureMs, iso, bin);
             int r = Native.darkEnd();
             if (r == Native.OK) r = Native.darkSave(Card.dark(tag).getPath(), tag);
             ok = r == Native.OK;

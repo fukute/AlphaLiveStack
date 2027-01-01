@@ -22,6 +22,8 @@ int main(int c, char **v) {
     t.GetIntArrayRegion = gi; t.SetIntArrayRegion = si; t.GetDirectBufferAddress = da; t.GetDirectBufferCapacity = dc; JNIEnv env = &t, *e = &env;
     lib = dlopen(v[1], RTLD_NOW); if (!lib) { puts(dlerror()); return 1; }
     int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2000 * 1000 * 2);
+    if (getenv("CRASH")) { J(crashFile, void, jstring)(e, 0, (jstring)getenv("CRASH")); int P[13] = { 12, 6, 5, 4, 100, 100, 2 }; J(init, jint, jint)(e, 0, 4); sprintf(p, "%s/DSC00001.ARW", v[2]);
+        J(load, jint, jstring, jint)(e, 0, (jstring)p, 0); J(stack, jint, jint)(e, 0, 1); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)16, 640, 480, (jintArray)P, 0); return 0; }
     printf("init %d\n", J(init, jint, jint)(e, 0, bin));
     if (n > 0) { /* dark */
         printf("darkLoad(missing) %d\n", J(darkLoad, jint, jstring, jint)(e, 0, (jstring)"/nope", 1));

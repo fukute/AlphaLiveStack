@@ -36,7 +36,7 @@ static struct {
 } S;
 
 static u8 *iobuf;                 /* raw rows of one 32-row chunk */
-static int iocap;
+static int iocap, linecap;
 static u16 *line, *curve;         /* one decoded row, 14-bit tone curve [4096] */
 static u32 *acc[3];
 
@@ -63,7 +63,7 @@ static int write_full(int fd, const void *b, int n) { const u8 *p = b; int put =
 static void free_planes(void) {
     for (int c = 0; c < 3; c++) { free(S.cur[c]); free(S.sum[c]); free(S.dark[c]); free(acc[c]);
         S.cur[c] = 0; S.sum[c] = 0; S.dark[c] = 0; acc[c] = 0; }
-    free(S.cnt); S.cnt = 0; free(line); line = 0; free(iobuf); iobuf = 0; iocap = 0; S.w = S.h = 0; S.darkOn = S.darkN = 0;
+    free(S.cnt); S.cnt = 0; free(line); line = 0; linecap = 0; free(iobuf); iobuf = 0; iocap = 0; S.w = S.h = 0; S.darkOn = S.darkN = 0;
 }
 int ls_init(int bin) {
     ls_free(); memset(&S, 0, sizeof S); S.bin = bin == 8 ? 8 : 4; S.wbR = 589; S.wbB = 410;
@@ -73,15 +73,16 @@ int ls_init(int bin) {
 }
 static u16 *chr; static int chrN;
 void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; }
-static int alloc_planes(int rw, int rh) {
+static int alloc_planes(int rw, int rh, int full) {        /* full: pixels in a whole raw row, margins included */
     int w = rw / S.bin, h = rh / S.bin, n = w * h, ok = 1;
+    if (line && linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; if (!line) return LS_E_MEM; }
     if (S.w == w && S.h == h && S.rw == rw) return LS_OK;
     if (S.w && (S.nframes || S.darkOn || S.darkN)) return LS_E_SIZE;
     free_planes();
     if (w < 64 || h < 64 || w > CELL * MAXCX || h > CELL * MAXCY) return LS_E_FORMAT;
     for (int c = 0; c < 3; c++) { S.cur[c] = malloc(n * 2); S.sum[c] = malloc(n * 4); acc[c] = malloc(w * 4);
         ok = ok && S.cur[c] && S.sum[c] && acc[c]; }
-    S.cnt = malloc(n * 2); line = malloc((rw + 64) * 2); ok = ok && S.cnt && line;
+    S.cnt = malloc(n * 2); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; ok = ok && S.cnt && line;
     if (!ok) { free_planes(); return LS_E_MEM; }
     S.w = w; S.h = h; S.rw = rw; S.rh = rh; ls_reset(); return LS_OK;
 }
@@ -165,17 +166,19 @@ static void decode_craw(const u8 *src, u16 *out, int width) {
 }
 
 int ls_load(const char *path, int fast) {
-    Raw r; int fd = open(path, O_RD); if (fd < 0) return LS_E_OPEN;
+    Raw r; ls_phase = "open"; int fd = open(path, O_RD); if (fd < 0) return LS_E_OPEN;
+    ls_phase = "header";
     int rc = parse_arw(fd, &r); if (rc) { close(fd); return rc; }
     int craw = r.comp == 32767 && r.bps == 8, stride;
     if (!craw && r.comp == 32767) craw = 1;
     stride = craw ? r.w : r.w * 2;
     long end = lseek(fd, 0, 2);
     if (end < (long)(r.off + (u32)stride * r.h)) { close(fd); return LS_E_SHORT; }
-    if (r.cw < 1000 || r.ch < 600 || r.cx + r.cw > r.w || r.cy + r.ch > r.h) { r.cx = r.cy = 0; r.cw = r.w; r.ch = r.h; }
+    if (r.w > 12000 || r.h > 9000) { close(fd); return LS_E_FORMAT; }
+    if (r.cw < 1000 || r.ch < 600 || r.cx < 0 || r.cy < 0 || r.cx + r.cw > r.w || r.cy + r.ch > r.h) { r.cx = r.cy = 0; r.cw = r.w; r.ch = r.h; }
     int B = S.bin, x0 = r.cx & ~1, y0 = r.cy & ~1;
-    rc = alloc_planes(r.cw / B * B, r.ch / B * B); if (rc) { close(fd); return rc; }
-    build_curve(&r);
+    ls_phase = "memory"; rc = alloc_planes(r.cw / B * B, r.ch / B * B, r.w); if (rc) { close(fd); return rc; }
+    ls_phase = "decode"; build_curve(&r);
     if (r.wb[1] > 0 && r.wb[0] > r.wb[1] / 2 && r.wb[3] > r.wb[1] / 2) {
         S.wbR = clampi(r.wb[0] * 256 / r.wb[1], 128, 1280); S.wbB = clampi(r.wb[3] * 256 / r.wb[1], 128, 1280); }
     int chunk = 32 * stride;
@@ -394,7 +397,7 @@ static int need_matches(void) { int m = S.nref < S.nstar ? S.nref : S.nstar; m =
 int ls_stack(int clip) {
     if (!S.w || !S.cur[0]) return LS_E_FORMAT;
     if (S.nframes >= MAXFRAMES) return LS_E_SIZE;
-    measure_bg(0, S.bg, S.sigma); find_stars();
+    ls_phase = "background"; measure_bg(0, S.bg, S.sigma); ls_phase = "stars"; find_stars(); ls_phase = "match";
     int w = S.w, h = S.h, n = w * h;
     if (S.nstar < 5) { S.nrej++; return LS_R_STARS; }
     if (S.nframes == 0) {
@@ -416,7 +419,7 @@ int ls_stack(int clip) {
     int a = (int)(x.a * 65536.f), b = (int)(x.b * 65536.f); int tx = (int)(x.tx * 65536.f), ty = (int)(x.ty * 65536.f);
     int off[3], lim0[3];
     for (int c = 0; c < 3; c++) { off[c] = S.refbg[c] - S.bg[c]; lim0[c] = (S.sigma[c] * 4) >> 4; }
-    int doclip = clip && S.nframes >= 3;
+    ls_phase = "add"; int doclip = clip && S.nframes >= 3;
     for (int y = 0; y < h; y++) {
         int sx = -b * y + tx, sy = a * y + ty, i = y * w;
         for (int X = 0; X < w; X++, i++, sx += a, sy += b) {
@@ -459,7 +462,7 @@ int ls_dark_load(const char *path, int tag) {
     int hd[4], fd = open(path, O_RD); if (fd < 0) return LS_E_OPEN;
     if (read_full(fd, hd, 16) != 16 || hd[0] != 0x3144534c || hd[1] < 64 || hd[2] < 64 || hd[1] > 2000 || hd[2] > 2000) { close(fd); return LS_E_FORMAT; }
     if (hd[3] != tag) { close(fd); return LS_E_SIZE; }
-    if (S.w ? (hd[1] != S.w || hd[2] != S.h) : alloc_planes(hd[1] * S.bin, hd[2] * S.bin) != LS_OK) { close(fd); return LS_E_SIZE; }
+    if (S.w ? (hd[1] != S.w || hd[2] != S.h) : alloc_planes(hd[1] * S.bin, hd[2] * S.bin, hd[1] * S.bin) != LS_OK) { close(fd); return LS_E_SIZE; }
     int n = S.w * S.h * 2, rc = LS_OK;
     for (int c = 0; c < 3 && !rc; c++) { if (!S.dark[c]) S.dark[c] = malloc(n);
         if (!S.dark[c]) rc = LS_E_MEM; else if (read_full(fd, S.dark[c], n) != n) rc = LS_E_SHORT; }
@@ -539,7 +542,7 @@ static int build_chroma(int stack) {
 int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     static const u8 bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
     int w = S.w, h = S.h, stack = source == 0; if (!w || !dst || (stack && !S.nframes)) return LS_E_FORMAT;
-    int bg[3], sg[3]; measure_bg(stack, bg, sg);
+    ls_phase = "render"; int bg[3], sg[3]; measure_bg(stack, bg, sg);
     int sh = build_lut(sg[1], p[P_STRETCH], p[P_BLACK]);
     int gain[3] = { S.wbR * clampi(p[P_RGAIN], 20, 300) / 100, 256, S.wbB * clampi(p[P_BGAIN], 20, 300) / 100 };
     int sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */

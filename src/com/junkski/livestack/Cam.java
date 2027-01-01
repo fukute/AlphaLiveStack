@@ -18,6 +18,8 @@ final class Cam {
         /** status 0 = exposed, 1 = cancelled, 2 = error; any thread */
         void onShutter(int status);
         void onExposureChanged();
+        /** a shot has been written to the card; any thread */
+        void onStored(int status, String folder, String file);
     }
 
     private interface Change { void apply(Camera.Parameters p, CameraEx.ParametersModifier m) throws Throwable; }
@@ -129,6 +131,11 @@ final class Cam {
                 }
             });
         } catch (Throwable t) { Card.log("camera: speed listener: " + t); }
+        try {
+            ex.setStoreImageCompleteListener(new CameraEx.StoreImageCompleteListener() {
+                public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName); }
+            });
+        } catch (Throwable t) { Card.log("camera: store listener: " + t); }
     }
 
     void startPreview(SurfaceHolder h) {

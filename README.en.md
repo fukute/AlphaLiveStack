@@ -81,7 +81,24 @@ First steps:
 2. At night, start with 2–5 s at ISO 12800–25600
 3. For darks, keep the shutter speed and ISO, put the cap on and run ダーク撮影. They are used whenever the settings match
 
-Results go to `LIVESTK` on the card. If something fails, `LOG.TXT` in it holds the reason and the processing times.
+Results go to `LIVESTK` on the card.
+
+### When the app stops by itself
+
+Start the app once more, then copy its records to the Mac, with a card reader or with the camera's USB Connection set to
+Mass Storage:
+
+```bash
+tools/camera_debug.sh card      # collects LOG.TXT, CRASH.TXT, LOGCAT.TXT ... in out/camera/latest
+```
+
+To watch it while it runs, use Wi-Fi (apps do not run while the camera is connected over USB):
+
+1. Install OpenMemories: Tweak with `tools/install_camera.sh tweak`
+2. On the camera, in Tweak → Developer, tick Enable Wifi and Enable ADB (the address is shown)
+3. Run `tools/camera_debug.sh wifi 192.168.x.x`, then run Live Stack on the camera
+
+If memory seems short, set 解像度 (resolution) to 軽量(1/2) in the menu: it takes about a quarter of the memory.
 
 ## Documents
 

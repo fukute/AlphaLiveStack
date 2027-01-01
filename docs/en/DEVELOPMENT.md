@@ -8,7 +8,8 @@
 |---|---|
 | `jni/core.c` | the image engine (C): ARW decoding, star detection, alignment, stacking, display processing, FITS |
 | `jni/softfp.c` | floating point and division helpers (no VFP is used) |
-| `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting |
+| `jni/crash.c` | writes `CRASH.TXT` when the native code crashes |
+| `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting, `Diag` = records of abnormal ends |
 | `stubs/` | declarations of Sony's classes (to compile only, not in the APK) |
 | `tools/` | setting up a Mac, finding the build tools, installing on the camera; `tools/dev` remakes generated files |
 | `tests/` | see Tests |
@@ -18,7 +19,7 @@
 | Tool | For | Version `setup_mac.sh` installs |
 |---|---|---|
 | JDK 17 or 21 | javac | openjdk@21 (Android Studio's own will do for building; the tests need openjdk@21) |
-| Android SDK | aapt, d8, zipalign, apksigner | platforms;android-34, build-tools;35.0.0 |
+| Android SDK | aapt, d8, zipalign, apksigner, adb | platforms;android-34, build-tools;35.0.0, platform-tools |
 | Android NDK | clang and ld.lld for ARM | 27.2.12479018 |
 
 When they are not found, set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` (or `CLANG` and `LLD`).

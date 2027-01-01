@@ -2,6 +2,7 @@ package com.junkski.livestack;
 
 import android.os.Environment;
 import android.os.StatFs;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -9,6 +10,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** The memory card: the camera's DCIM folders, this app's folder (8.3 names only), and the log. */
 final class Card {
@@ -17,18 +20,39 @@ final class Card {
     static File root() { return Environment.getExternalStorageDirectory(); }
     static File dir() { File d = new File(root(), "LIVESTK"); d.mkdirs(); return d; }
 
-    static synchronized void log(String s) {
+    /** The card can be busy for seconds while the camera saves a shot, so the UI thread never touches it: this one does */
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static volatile Thread ui;
+    private static volatile long free = -1;
+
+    static void uiThread() { ui = Thread.currentThread(); }
+
+    static void log(String s) {
+        final String l = SystemClock.uptimeMillis() + " " + s;
+        if (Thread.currentThread() != ui) write(l);
+        else IO.execute(new Runnable() { public void run() { write(l); } });
+    }
+
+    /** on the card when this returns, whatever the thread: for the last words of a run */
+    static void logNow(String s) { write(SystemClock.uptimeMillis() + " " + s); }
+
+    private static synchronized void write(String l) {
         try {
             File f = new File(dir(), "LOG.TXT");
             FileWriter w = new FileWriter(f, f.length() < 512 * 1024);
-            w.write(android.os.SystemClock.uptimeMillis() + " " + s + "\r\n");
+            w.write(l + "\r\n");
             w.close();
         } catch (Throwable t) { /* no card: nothing to do about it */ }
     }
 
-    static long freeMb() {
-        try { StatFs s = new StatFs(root().getPath()); return (long) s.getAvailableBlocks() * s.getBlockSize() >> 20; }
-        catch (Throwable t) { return -1; }
+    /** as of the last updateFree(); -1 when unknown */
+    static long freeMb() { return free; }
+
+    static void updateFree() {
+        IO.execute(new Runnable() { public void run() {
+            try { StatFs s = new StatFs(root().getPath()); free = (long) s.getAvailableBlocks() * s.getBlockSize() >> 20; }
+            catch (Throwable t) { free = -1; }
+        } });
     }
 
     static boolean isRaw(String n) {

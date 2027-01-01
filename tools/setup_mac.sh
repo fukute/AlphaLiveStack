@@ -16,11 +16,11 @@ MGR=
 for m in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$(command -v sdkmanager || true)" /opt/homebrew/bin/sdkmanager /usr/local/bin/sdkmanager; do
   if [ -n "$m" ] && [ -x "$m" ]; then MGR=$m; break; fi
 done
-if [ ! -d "$SDK/platforms/$SDK_PLATFORM" ] || [ ! -d "$SDK/build-tools/$SDK_BUILD_TOOLS" ] || [ ! -d "$SDK/ndk/$SDK_NDK" ]; then
+if [ ! -d "$SDK/platforms/$SDK_PLATFORM" ] || [ ! -d "$SDK/build-tools/$SDK_BUILD_TOOLS" ] || [ ! -d "$SDK/ndk/$SDK_NDK" ] || [ ! -x "$SDK/platform-tools/adb" ]; then
   if [ -z "$MGR" ]; then need_brew; echo "== Android command line tools"; brew install --cask android-commandlinetools; MGR=$(brew --prefix)/bin/sdkmanager; fi
   echo "== Android SDK and NDK into $SDK (about 1 GB to download; Google's licences have to be accepted)"
   mkdir -p "$SDK"
-  "$MGR" --sdk_root="$SDK" "platforms;$SDK_PLATFORM" "build-tools;$SDK_BUILD_TOOLS" "ndk;$SDK_NDK"
+  "$MGR" --sdk_root="$SDK" "platforms;$SDK_PLATFORM" "build-tools;$SDK_BUILD_TOOLS" "ndk;$SDK_NDK" platform-tools
 fi
 export ANDROID_HOME=$SDK; ANDROID_NDK_HOME= CLANG= LLD=; . tools/env.sh
 [ -f "$PLATFORM_JAR" ] && [ -x "$CLANG" ] && [ -x "$LLD" ] || die "the SDK in $SDK is incomplete"

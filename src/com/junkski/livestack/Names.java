@@ -41,7 +41,7 @@ final class Names {
     }
 
     /** identifies the settings a master dark belongs to */
-    static int darkTag(int exposureMs, int iso) { return ((exposureMs / 10) * 4099 + iso / 50) & 0xffffff; }
+    static int darkTag(int exposureMs, int iso, int bin) { return ((exposureMs / 10) * 4099 + iso / 50 + bin * 1000003) & 0xffffff; }
 
     static String time(int seconds) {
         return seconds < 60 ? seconds + "秒" : seconds < 3600 ? seconds / 60 + "分" + (seconds % 60 < 10 ? "0" : "") + seconds % 60 + "秒"

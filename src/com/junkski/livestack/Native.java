@@ -16,6 +16,8 @@ final class Native {
     static final int I_FRAMES = 0, I_REJECTED = 1, I_STARS = 2, I_MATCHED = 3, I_FWHM10 = 4, I_DX10 = 5, I_DY10 = 6,
             I_ROT = 7, I_BG = 8, I_SIGMA10 = 9, I_W = 10, I_H = 11, I_DARK = 12, I_HOT = 13, I_COUNT = 14;
 
+    /** where a report goes if the native code crashes */
+    static native void crashFile(String path);
     static native int init(int bin);
     static native void free();
     static native void reset();

@@ -8,7 +8,8 @@
 |---|---|
 | `jni/core.c` | 画像エンジン（C）。ARW の解凍、星検出、位置合わせ、スタック、表示用の処理、FITS |
 | `jni/softfp.c` | 浮動小数点と割り算の補助関数（VFP を使わないため） |
-| `src/` | カメラ側のアプリ（Java、Android 2.3.7）。`Cam` = ソニー API、`Engine` = 裏の処理、`Osd` = 画面、`MainActivity` = 操作と撮影 |
+| `jni/crash.c` | ネイティブコードが落ちたときに `CRASH.TXT` を書く |
+| `src/` | カメラ側のアプリ（Java、Android 2.3.7）。`Cam` = ソニー API、`Engine` = 裏の処理、`Osd` = 画面、`MainActivity` = 操作と撮影、`Diag` = 異常終了の記録 |
 | `stubs/` | ソニーのクラスの宣言（コンパイル用。APK には入らない） |
 | `tools/` | Mac の準備・ビルド環境の検出・カメラへの転送。`tools/dev` は生成済みファイルを作り直すもの |
 | `tests/` | 下の「テスト」 |
@@ -18,7 +19,7 @@
 | 道具 | 用途 | `setup_mac.sh` が入れる版 |
 |---|---|---|
 | JDK 17 か 21 | javac | openjdk@21（ビルドだけなら Android Studio 付属でも可。テストには openjdk@21 が必要） |
-| Android SDK | aapt・d8・zipalign・apksigner | platforms;android-34、build-tools;35.0.0 |
+| Android SDK | aapt・d8・zipalign・apksigner・adb | platforms;android-34、build-tools;35.0.0、platform-tools |
 | Android NDK | clang と ld.lld（ARM 用） | 27.2.12479018 |
 
 自動で見つからないときは `JAVA_HOME`・`ANDROID_HOME`・`ANDROID_NDK_HOME`（または `CLANG` と `LLD`）を指定します。

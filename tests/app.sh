@@ -5,6 +5,6 @@ PY=${PYTHON:-python3}; rm -rf out/fake out/fakecls out/card out/host; mkdir -p o
 [ -f out/sim/truth.npy ] || "$PY" tests/make_arw.py out/sim 16
 "$PY" tests/fake/gen.py out/fake; mkdir -p out/fake/com/sony/scalar/sysutil; cp stubs/com/sony/scalar/sysutil/*.java out/fake/com/sony/scalar/sysutil/
 JM=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -n 1)"); EXT=so; [ "$OS" = Darwin ] && EXT=dylib
-${CC:-cc} -O2 -shared -fPIC -w -I"$JAVA_HOME/include" -I"$JM" jni/core.c jni/jni.c -o out/host/liblivestack.$EXT
+${CC:-cc} -O2 -shared -fPIC -w -I"$JAVA_HOME/include" -I"$JM" jni/core.c jni/jni.c jni/crash.c -o out/host/liblivestack.$EXT
 javac -nowarn -encoding UTF-8 -Xlint:none -d out/fakecls $(find out/fake src -name '*.java')
 java -Djava.awt.headless=true -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Djava.library.path=out/host -Dcard=out/card -Dsim=out/sim -cp out/fakecls com.junkski.livestack.Run

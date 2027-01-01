@@ -80,7 +80,24 @@ Linux や、手で用意する方法は[開発者向けメモ](docs/DEVELOPMENT.
 2. 夜に、2〜5 秒・ISO 12800〜25600 から始めます
 3. ダークは、シャッター速度と ISO を変えずにキャップをして「ダーク撮影」。同じ設定のとき自動で使います
 
-保存先はカードの `LIVESTK` フォルダです。うまく動かないときは、その中の `LOG.TXT` に原因と処理時間が残ります。
+保存先はカードの `LIVESTK` フォルダです。
+
+### 途中で終了するとき
+
+もう一度アプリを起動してから、カードの記録を Mac に取り込みます。カードリーダーか、カメラの USB 接続を
+「マスストレージ」にしてつなぎます。
+
+```bash
+tools/camera_debug.sh card      # out/camera/latest に LOG.TXT・CRASH.TXT・LOGCAT.TXT などを集める
+```
+
+動かしながら見るときは Wi-Fi を使います（USB でつないでいる間はカメラのアプリは動きません）：
+
+1. `tools/install_camera.sh tweak` で OpenMemories: Tweak を入れます
+2. カメラの Tweak → Developer で Enable Wifi と Enable ADB を入れます（アドレスが出ます）
+3. `tools/camera_debug.sh wifi 192.168.x.x` を実行してから、カメラで Live Stack を動かします
+
+メモリ不足が疑わしいときは、メニューの「解像度」を「軽量(1/2)」にするとメモリが約 1/4 で済みます。
 
 ## ドキュメント
 

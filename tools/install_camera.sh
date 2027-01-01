@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts AlphaLiveStack.apk on the camera over USB, with Sony-PMCA-RE run from source (native on Apple silicon and Intel).
 #   tools/install_camera.sh            install AlphaLiveStack.apk
+#   tools/install_camera.sh tweak      install OpenMemories: Tweak (Wi-Fi and adb, for tools/camera_debug.sh wifi)
 #   tools/install_camera.sh info       show the camera that is connected
 #   tools/install_camera.sh setup      only prepare the tool
 # macOS lets only root take a camera away from its own photo import, so on a Mac sudo asks for your password.
@@ -34,8 +35,9 @@ run -c 'import usb.backend.libusb1 as b, sys; sys.exit(0 if b.get_backend() else
 case ${1:-install} in
   setup) run $T/pmca-console.py -h >/dev/null; echo "Ready: connect the camera and run tools/install_camera.sh" ;;
   info) usb $T/pmca-console.py info ;;
+  tweak) usb $T/pmca-console.py install -a com.github.ma1co.openmemories.tweak ;;
   install)
     [ -f AlphaLiveStack.apk ] || { echo "no AlphaLiveStack.apk: run ./build.sh first" >&2; exit 1; }
     usb $T/pmca-console.py install -f AlphaLiveStack.apk ;;
-  *) echo "usage: $0 [install|info|setup]" >&2; exit 2 ;;
+  *) echo "usage: $0 [install|tweak|info|setup]" >&2; exit 2 ;;
 esac
