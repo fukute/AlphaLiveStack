@@ -20,33 +20,28 @@ final class Diag {
 
     static final String CLOSED = "---- closed";
 
-    /** true when the run before this one did not end through onPause */
-    static boolean endedBadly() {
-        File f = new File(Card.dir(), "LOG.TXT");
-        if (f.length() == 0) return false;
+    private static String tail(int max) {
         RandomAccessFile r = null;
         try {
-            r = new RandomAccessFile(f, "r");
-            byte[] b = new byte[(int) Math.min(200, r.length())];
+            r = new RandomAccessFile(new File(Card.dir(), "LOG.TXT"), "r");
+            byte[] b = new byte[(int) Math.min(max, r.length())];
             r.seek(r.length() - b.length);
             r.readFully(b);
-            return !new String(b, "UTF-8").trim().endsWith(CLOSED);
-        } catch (Throwable t) { return false; }
+            return new String(b, "UTF-8");
+        } catch (Throwable t) { return ""; }
         finally { if (r != null) try { r.close(); } catch (Exception e) { /* read only */ } }
+    }
+
+    /** true when the run before this one did not end through onPause. A save may still log a line after that. */
+    static boolean endedBadly() {
+        String s = tail(4000);
+        return s.length() > 0 && s.lastIndexOf(CLOSED) < Math.max(0, Math.max(s.lastIndexOf(" resume\r"), s.lastIndexOf("---- Alpha")));
     }
 
     /** true when the last thing the run before this one did was to take a shot: the camera itself restarted */
     static boolean diedShooting() {
-        try {
-            File f = new File(Card.dir(), "LOG.TXT");
-            RandomAccessFile r = new RandomAccessFile(f, "r");
-            byte[] b = new byte[(int) Math.min(700, r.length())];
-            r.seek(r.length() - b.length);
-            r.readFully(b);
-            r.close();
-            String s = new String(b, "UTF-8");
-            return s.lastIndexOf(" shoot: ") > Math.max(s.lastIndexOf(" frame "), s.lastIndexOf(" key trash"));
-        } catch (Throwable t) { return false; }
+        String s = tail(700);
+        return s.lastIndexOf(" shoot: ") > Math.max(s.lastIndexOf(" frame "), s.lastIndexOf(" key trash"));
     }
 
     static void catchExceptions() {
@@ -70,8 +65,9 @@ final class Diag {
                 Card.logNow("the run before this one ended without closing: see LOGCAT.TXT, DMESG.TXT, CRASH.TXT");
             }
             StringBuilder b = new StringBuilder("device " + Build.MANUFACTURER + " " + Build.MODEL + " android " + Build.VERSION.RELEASE);
-            lines(b, "/proc/meminfo", 5);
-            lines(b, "/proc/cpuinfo", 8);
+            lines(b, "/proc/version", 1);
+            lines(b, "/proc/meminfo", 40);
+            lines(b, "/proc/cpuinfo", 40);
             lines(b, "/sys/module/lowmemorykiller/parameters/minfree", 1);
             lines(b, "/sys/module/lowmemorykiller/parameters/adj", 1);
             lines(b, "/proc/self/oom_adj", 1);
@@ -79,13 +75,24 @@ final class Diag {
         } }.start();
     }
 
-    /** free memory of the camera in MB, as Linux sees it: free + buffers + cached */
-    static String memory() {
-        StringBuilder b = new StringBuilder();
-        lines(b, "/proc/meminfo", 4);
-        lines(b, "/proc/self/statm", 1);
-        return b.toString().replaceAll("\\s+", " ");
+    /** what Linux could still give out, in KB: free memory and the file cache. -1 when unknown */
+    static int availableKb() {
+        int free = -1, files = 0, cached = 0;
+        for (String l : text("/proc/meminfo", 40).split("\n")) {
+            String[] f = l.trim().split("\\s+");
+            if (f.length < 2) continue;
+            try {
+                if (f[0].equals("MemFree:")) free = Integer.parseInt(f[1]);
+                else if (f[0].equals("Active(file):") || f[0].equals("Inactive(file):")) files += Integer.parseInt(f[1]);
+                else if (f[0].equals("Cached:")) cached = Integer.parseInt(f[1]);
+            } catch (NumberFormatException e) { /* not a number we need */ }
+        }
+        return free < 0 ? -1 : free + (files > 0 ? files : cached / 2);
     }
+
+    static String memory() { return " available " + availableKb() + " KB, own " + text("/proc/self/statm", 1).trim(); }
+
+    private static String text(String file, int max) { StringBuilder b = new StringBuilder(); lines(b, file, max); return b.toString(); }
 
     private static void lines(StringBuilder b, String file, int max) {
         BufferedReader r = null;

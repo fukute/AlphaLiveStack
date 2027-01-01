@@ -30,7 +30,7 @@ final class Cam {
     private CameraEx ex;
     private Camera camera;
     private final Events events;
-    private String oldFormat, oldFocus, oldScene, oldDrive;
+    private String oldFormat, oldFocus, oldScene, oldDrive, oldArea;
     private boolean oldSilent, oldLenr, haveSilent, haveLenr, haveRawJpeg = true, rawOnly;
     private int refusals;
     private int oldReview = -1;
@@ -69,9 +69,10 @@ final class Cam {
             try { oldDrive = m.getDriveMode(); } catch (Throwable t) { Card.log("camera: drive? " + t); }
             try { haveLenr = m.isSupportedLongExposureNR(); oldLenr = haveLenr && m.getLongExposureNR(); } catch (Throwable t) { haveLenr = false; }
             try { haveSilent = m.isSupportedSilentShutterMode(); oldSilent = haveSilent && m.isSilentShutterMode(); } catch (Throwable t) { haveSilent = false; }
+            try { if (m.isApscModeSupported()) oldArea = m.getApscMode(); } catch (Throwable t) { Card.log("camera: aps-c? " + t); }
             try { for (Object o : m.getSupportedISOSensitivities()) if ((Integer) o > 0) isos.add((Integer) o); } catch (Throwable t) { Card.log("camera: isos? " + t); }
             try { for (Object o : m.getSupportedPreviewMagnification()) if ((Integer) o > 0) mags.add((Integer) o); } catch (Throwable t) { Card.log("camera: mags? " + t); }
-            Card.log("camera: focus " + oldFocus + " scene " + oldScene + " format " + oldFormat + " drive " + oldDrive
+            Card.log("camera: focus " + oldFocus + " scene " + oldScene + " aps-c " + oldArea + " format " + oldFormat + " drive " + oldDrive
                     + " lenr " + haveLenr + "/" + oldLenr + " silent " + haveSilent + "/" + oldSilent + " isos " + isos + " mags " + mags);
             try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); haveRawJpeg = m.getSupportedPictureStorageFormats().contains(RAW_JPEG); } catch (Throwable t) { /* log only */ }
         } catch (Throwable t) { Card.log("camera: read settings: " + t); }
@@ -120,6 +121,15 @@ final class Cam {
         rawOnly = on || !haveRawJpeg;
         set("format", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setPictureStorageFormat(rawOnly ? RAW : RAW_JPEG); } });
     }
+
+    /** the part of the sensor: 0 as set in the camera, 1 all of it, 2 APS-C */
+    void setArea(int which) {
+        if (oldArea == null) return;
+        final String v = which == 1 ? CameraEx.ParametersModifier.APSC_MODE_OFF : which == 2 ? CameraEx.ParametersModifier.APSC_MODE_ON : oldArea;
+        set("aps-c", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setApscMode(v); } });
+    }
+
+    boolean hasAreas() { return oldArea != null; }
 
     boolean canBeSilent() { return haveSilent; }
 
@@ -224,6 +234,7 @@ final class Cam {
         set("format back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldFormat != null) m.setPictureStorageFormat(oldFormat); } });
         if (haveLenr) set("lenr back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(oldLenr); } });
         setSilent(oldSilent);
+        setArea(0);
         try { if (review != null && oldReview >= 0) review.setPictureReviewTime(oldReview); ex.setAutoPictureReviewControl(null); } catch (Throwable t) { Card.log("camera: review back: " + t); }
         try { camera.stopPreview(); } catch (Throwable t) { /* already stopped */ }
         try { ex.release(); } catch (Throwable t) { Card.log("camera: release: " + t); }

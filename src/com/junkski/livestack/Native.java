@@ -14,7 +14,7 @@ final class Native {
             P_PANX = 8, P_PANY = 9, P_NIGHT = 10, P_DEPTH4 = 11, P_COUNT = 12;
     // indexes into info()'s result
     static final int I_FRAMES = 0, I_REJECTED = 1, I_STARS = 2, I_MATCHED = 3, I_FWHM10 = 4, I_DX10 = 5, I_DY10 = 6,
-            I_ROT = 7, I_BG = 8, I_SIGMA10 = 9, I_W = 10, I_H = 11, I_DARK = 12, I_HOT = 13, I_COUNT = 14;
+            I_ROT = 7, I_BG = 8, I_SIGMA10 = 9, I_W = 10, I_H = 11, I_DARK = 12, I_HOT = 13, I_TREAD = 14, I_TDECODE = 15, I_RAWW = 16, I_RAWH = 17, I_COUNT = 18;
 
     /** where a report goes if the native code crashes */
     static native void crashFile(String path);

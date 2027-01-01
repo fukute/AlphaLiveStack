@@ -30,7 +30,7 @@ static struct {
     Xf last; int haveLast; int matched, fwhm10;
     int bg[3], refbg[3], sigma[3];                    /* sigma in 1/16 units */
     u16 mesh[3][MAXCY][MAXCX]; int cx, cy;
-    int black4; int wbR, wbB;                                     /* Q8, relative to G */
+    int tRead, tDecode; int black4; int wbR, wbB;                                     /* Q8, relative to G */
     u32 recip[MAXFRAMES + 1];
     u8 lut1[4096]; u8 lut2[4096];
 } S;
@@ -38,6 +38,7 @@ static struct {
 static u8 *iobuf;                 /* raw rows of one 32-row chunk */
 static int iocap, linecap;
 static u16 *line, *curve;         /* one decoded row, 14-bit tone curve [4096] */
+static u16 *tone;                 /* the same for the 11-bit codes in the file, with room for overshoot [4096] */
 static u32 *acc[3];
 
 /* ---------------------------------------------------------------- helpers */
@@ -67,12 +68,12 @@ static void free_planes(void) {
 }
 int ls_init(int bin) {
     ls_free(); memset(&S, 0, sizeof S); S.bin = bin == 8 ? 8 : 4; S.wbR = 589; S.wbB = 410;
-    curve = malloc(4096 * 2); if (!curve) return LS_E_MEM;
+    curve = malloc(4096 * 2); tone = malloc(4096 * 2); if (!curve || !tone) return LS_E_MEM;
     for (u32 n = 2; n <= MAXFRAMES; n++) S.recip[n] = 0xffffffffu / n + (0xffffffffu % n == n - 1);   /* 2^32 / n */
     return LS_OK;
 }
 static u16 *chr; static int chrN;
-void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; }
+void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; free(tone); tone = 0; }
 static int alloc_planes(int rw, int rh, int full) {        /* full: pixels in a whole raw row, margins included */
     int w = rw / S.bin, h = rh / S.bin, n = w * h, ok = 1;
     if (line && linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; if (!line) return LS_E_MEM; }
@@ -96,19 +97,23 @@ typedef struct { int w, h, comp, bps; u32 off, len; int black; int cx, cy, cw, c
 static u32 g2(const u8 *p) { return p[0] | p[1] << 8; }
 static u32 g4(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 static int pread_(int fd, u32 off, void *b, int n) { if (lseek(fd, (long)off, 0) < 0) return -1; return read_full(fd, b, n); }
+static u8 win[8192]; static u32 winAt; static int winN;
+static int hread(int fd, u32 off, void *b, int n) {       /* header reads go through a window: every read is a round trip to the card */
+    if (off < winAt || off + n > winAt + winN) { winAt = off; winN = pread_(fd, off, win, sizeof win); if (winN < n) { int got = winN; winN = 0; return got; } }
+    memcpy(b, win + (off - winAt), n); return n; }
 
 static void parse_ifd(int fd, u32 off, Raw *best, u32 *subs, int *nsubs, u32 *next) {
     u8 hd[2], e[12], v[64]; Raw r; memset(&r, 0, sizeof r); r.black = -1; r.phase = 0;
     *next = 0;
-    if (pread_(fd, off, hd, 2) != 2) return;
+    if (hread(fd, off, hd, 2) != 2) return;
     int n = g2(hd); if (n > 256) return;
     for (int i = 0; i < n; i++) {
-        if (pread_(fd, off + 2 + i * 12, e, 12) != 12) return;
+        if (hread(fd, off + 2 + i * 12, e, 12) != 12) return;
         u32 tag = g2(e), type = g2(e + 2), cnt = g4(e + 4), val;
         int sz = type == 3 || type == 8 ? 2 : type == 4 || type == 9 ? 4 : 1;
         if (cnt > 100000) continue;
         const u8 *p = e + 8; int bytes = sz * (int)cnt;
-        if (bytes > 4) { if (bytes > 64) bytes = 64; if (pread_(fd, g4(e + 8), v, bytes) != bytes) continue; p = v; }
+        if (bytes > 4) { if (bytes > 64) bytes = 64; if (hread(fd, g4(e + 8), v, bytes) != bytes) continue; p = v; }
         val = sz == 2 ? g2(p) : sz == 4 ? g4(p) : p[0];
         switch (tag) {
         case 256: r.w = val; break;      case 257: r.h = val; break;
@@ -123,14 +128,14 @@ static void parse_ifd(int fd, u32 off, Raw *best, u32 *subs, int *nsubs, u32 *ne
         case 0x74c8: if (cnt >= 2 && sz == 4) { r.cw = g4(p); r.ch = g4(p + 4); } break;
         }
     }
-    u8 nx[4]; if (pread_(fd, off + 2 + n * 12, nx, 4) == 4) *next = g4(nx);
+    u8 nx[4]; if (hread(fd, off + 2 + n * 12, nx, 4) == 4) *next = g4(nx);
     if (r.off && r.w > 1000 && r.h > 1000 && (r.comp == 32767 || (r.comp == 1 && r.bps >= 12)) && r.w > best->w) {
         if (r.bps == 16 || r.bps == 14 || r.bps == 12 || r.bps == 8) *best = r;
     }
 }
 static int parse_arw(int fd, Raw *r) {
     u8 h[8]; u32 q[8], next; int nq = 0; memset(r, 0, sizeof *r);
-    if (read_full(fd, h, 8) != 8) return LS_E_SHORT;
+    winN = 0; if (hread(fd, 0, h, 8) != 8) return LS_E_SHORT;
     if (h[0] != 'I' || h[1] != 'I' || g2(h + 2) != 42) return LS_E_FORMAT;
     u32 off = g4(h + 4); int guard = 0;
     while (off && guard++ < 4) { parse_ifd(fd, off, r, q, &nq, &next); off = next; }
@@ -145,24 +150,37 @@ static void build_curve(const Raw *r) {                 /* index: 12-bit, value:
     else { k[1] = 2000; k[2] = 2600; k[3] = 3100; k[4] = 3600; }
     int v = 0; curve[0] = 0;
     for (int i = 0; i < 5; i++) for (int j = k[i] + 1; j <= k[i + 1]; j++) { v += 1 << i; curve[j] = v > 16383 ? 16383 : v; }
+    for (int i = 0; i < 4096; i++) tone[i] = curve[(i > 2047 ? 2047 : i) << 1];
 }
-/* Sony cRAW: 16 bytes hold 16 same-parity pixels of a 32-pixel group */
-static void decode_craw(const u8 *src, u16 *out, int width) {
-    int groups = width >> 5;
+/* Sony cRAW: 16 bytes hold 16 same-parity pixels of a 32-pixel group: an 11-bit maximum and minimum, their places,
+ * and 14 differences of 7 bits. Columns of block maxima that stand out are noted for the hot-pixel test. */
+static u16 cand[1024]; static int ncand;
+static void decode_craw(const u32 *src, u16 *out, int width, int thr) {
+    const u16 *T = tone; int groups = width >> 5; ncand = 0;
     for (int g = 0; g < groups; g++, out += 32)
-        for (int par = 0; par < 2; par++, src += 16) {
-            u32 v = g4(src); int mx = v & 0x7ff, mn = (v >> 11) & 0x7ff, ix = (v >> 22) & 15, in = (v >> 26) & 15, sh = 0;
-            while (sh < 4 && (0x80 << sh) <= mx - mn) sh++;
-            const u8 *p = src + 3; u32 bits = p[0] >> 6; int nb = 2; p++;
-            u16 *o = out + par;
-            for (int i = 0; i < 16; i++, o += 2) {
-                int px;
-                if (i == ix) px = mx; else if (i == in) px = mn;
-                else { if (nb < 7) { bits |= (u32)*p++ << nb; nb += 8; }
-                       px = ((bits & 0x7f) << sh) + mn; bits >>= 7; nb -= 7; if (px > 0x7ff) px = 0x7ff; }
-                *o = curve[px << 1];
-            }
+        for (int par = 0; par < 2; par++, src += 4) {
+            u32 a = src[0], b = src[1], c = src[2], d = src[3]; u32 v[15];
+            int mx = a & 0x7ff, mn = (a >> 11) & 0x7ff, ix = (a >> 22) & 15, in = (a >> 26) & 15, sh = 0, rg = mx - mn;
+            while (sh < 4 && (0x80 << sh) <= rg) sh++;
+            v[0] = (a >> 30 | b << 2) & 127; v[1] = (b >> 5) & 127; v[2] = (b >> 12) & 127; v[3] = (b >> 19) & 127;
+            v[4] = (b >> 26 | c << 6) & 127; v[5] = (c >> 1) & 127; v[6] = (c >> 8) & 127; v[7] = (c >> 15) & 127; v[8] = (c >> 22) & 127;
+            v[9] = (c >> 29 | d << 3) & 127; v[10] = (d >> 4) & 127; v[11] = (d >> 11) & 127; v[12] = (d >> 18) & 127; v[13] = d >> 25; v[14] = 0;
+            const u16 *M = T + mn; const u32 *q = v; u16 *o = out + par;
+            int lo = ix < in ? ix : in, hi = ix < in ? in : ix, i = 0;
+            for (; i < lo; i++, o += 2) *o = M[*q++ << sh];
+            *o = ix <= in ? T[mx] : T[mn]; o += 2; i++;
+            if (hi > lo) { for (; i < hi; i++, o += 2) *o = M[*q++ << sh];
+                *o = ix > in ? T[mx] : T[mn]; o += 2; i++; }
+            for (; i < 16; i++, o += 2) *o = M[*q++ << sh];
+            if (T[mx] - T[mn] > thr && ncand < 1024) cand[ncand++] = g * 32 + ix * 2 + par;
         }
+}
+/* isolated hits: one pixel far above all its neighbours in the row */
+static int hot_px(u16 *L, int x, int thr) {
+    int p = L[x]; if (p <= L[x - 2] + thr || p <= L[x + 2] + thr) return 0;
+    int base = (L[x - 2] + L[x + 2]) >> 1, e = (p - base) >> 3;
+    if (L[x - 1] - L[x - 3] >= e || L[x + 1] - L[x + 3] >= e) return 0;
+    L[x] = base; return 1;
 }
 
 int ls_load(const char *path, int fast) {
@@ -171,7 +189,7 @@ int ls_load(const char *path, int fast) {
     int rc = parse_arw(fd, &r); if (rc) { close(fd); return rc; }
     int craw = r.comp == 32767 && r.bps == 8, stride;
     if (!craw && r.comp == 32767) craw = 1;
-    stride = craw ? r.w : r.w * 2;
+    stride = craw ? r.w : r.w * 2; if (craw && (r.w & 31)) { close(fd); return LS_E_FORMAT; }
     long end = lseek(fd, 0, 2);
     if (end < (long)(r.off + (u32)stride * r.h)) { close(fd); return LS_E_SHORT; }
     if (r.w > 12000 || r.h > 9000) { close(fd); return LS_E_FORMAT; }
@@ -186,8 +204,9 @@ int ls_load(const char *path, int fast) {
 
     int w = S.w, h = S.h, rx = r.phase & 1, ry = r.phase >> 1, hot = 0;
     /* hot-pixel threshold: well above this frame's noise, from the previous frame */
-    int thr = 300; if (S.sigma[1]) thr = clampi(S.sigma[1] * 4 / 16, 256, 3000);
+    int thr = 600; if (S.sigma[1]) thr = clampi(S.sigma[1] * 4 / 16, 256, 3000);
     int rows = fast ? B / 2 : B, sR = B == 4 ? 0 : 2, sG = sR + 1, black4 = r.black * 4; S.black4 = black4;
+    int tR = 0, t0 = ls_ms(); u32 *pa = acc[0], *pb = acc[2];    /* bin 4: two 16-bit sums to a word, red rows in pa, blue in pb */
     int have0 = 0, haveN = 0;                         /* rows [have0, have0+haveN) are in iobuf */
     for (int y = 0; y < h; y++) {
         for (int c = 0; c < 3; c++) memset(acc[c], 0, w * 4);
@@ -195,31 +214,34 @@ int ls_load(const char *path, int fast) {
             int ry_ = y0 + y * B + k;
             const u8 *src;
             if (fast) {
-                if (k == 0) { if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, rows * stride) != rows * stride) { close(fd); return LS_E_SHORT; } }
+                if (k == 0) { int t = ls_ms(); if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, rows * stride) != rows * stride) { close(fd); return LS_E_SHORT; } tR += ls_ms() - t; }
                 src = iobuf + k * stride;
             } else {
                 if (ry_ >= have0 + haveN || ry_ < have0) {
                     have0 = ry_; haveN = r.h - ry_ < 32 ? r.h - ry_ : 32;
-                    if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, haveN * stride) != haveN * stride) { close(fd); return LS_E_SHORT; }
+                    int t = ls_ms(); if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, haveN * stride) != haveN * stride) { close(fd); return LS_E_SHORT; }
+                    tR += ls_ms() - t;
                 }
                 src = iobuf + (ry_ - have0) * stride;
             }
-            if (craw) decode_craw(src, line, r.w);
-            else for (int x = 0; x < r.w; x++) line[x] = (src[2 * x] | src[2 * x + 1] << 8) & 0x3fff;
             u16 *L = line + x0; int W = S.rw;
-            for (int x = 4; x < W - 4; x++) {          /* isolated hits: one pixel far above all its row neighbours */
-                int p = L[x];
-                if (p > L[x - 2] + thr && p > L[x + 2] + thr) {
-                    int base = (L[x - 2] + L[x + 2]) >> 1, e = (p - base) >> 3;
-                    if (L[x - 1] - L[x - 3] < e && L[x + 1] - L[x + 3] < e) { L[x] = base; hot++; }
-                }
+            if (craw) { decode_craw((const u32 *)src, line, r.w, thr);
+                for (int i = 0; i < ncand; i++) { int x = cand[i] - x0; if (x >= 4 && x < W - 4) hot += hot_px(L, x, thr); }
+            } else {
+                const u16 *q = (const u16 *)src; for (int x = 0; x < r.w; x++) line[x] = q[x] & 0x3fff;
+                for (int x = 4; x < W - 4; x++) hot += hot_px(L, x, thr);
             }
             int yr = ((ry_ - y0) & 1) == ry;           /* row holding red */
+            if (B == 4) { u32 *o = yr ? pa : pb; const u32 *q = (const u32 *)L;       /* at most 4 samples of 14 bits in each half */
+                for (int x = 0; x < w; x++, q += 2) o[x] += q[0] + q[1];
+                continue; }
             const u16 *q = L; int off = yr ? rx : rx ^ 1; u32 *side = acc[yr ? 0 : 2], *g = acc[1];
             for (int x = 0; x < w; x++) { u32 s = 0, t = 0;
                 for (int j = 0; j < B; j += 2) { s += q[j + off]; t += q[j + (off ^ 1)]; }
                 side[x] += s; g[x] += t; q += B; }
         }
+        if (B == 4) { int ra = rx * 16, ga = 16 - ra;              /* red on column rx: red rows are R G, blue rows G B, or swapped */
+            for (int x = 0; x < w; x++) { u32 a = pa[x], b = pb[x]; pa[x] = (a >> ra) & 0xffff; acc[1][x] = ((a >> ga) & 0xffff) + ((b >> ra) & 0xffff); pb[x] = (b >> ga) & 0xffff; } }
         u16 *o0 = S.cur[0] + y * w, *o1 = S.cur[1] + y * w, *o2 = S.cur[2] + y * w; int up = fast ? 1 : 0;
         if (S.darkOn && S.dark[0]) {
             const u16 *d0 = S.dark[0] + y * w, *d1 = S.dark[1] + y * w, *d2 = S.dark[2] + y * w;
@@ -233,7 +255,7 @@ int ls_load(const char *path, int fast) {
                 o1[x] = clampi((int)((acc[1][x] << up) >> sG) - black4 + PED, 0, 65535);
                 o2[x] = clampi((int)((acc[2][x] << up) >> sR) - black4 + PED, 0, 65535); }
     }
-    close(fd); S.hot = hot; S.nstar = 0;
+    close(fd); S.hot = hot; S.nstar = 0; S.tRead = tR; S.tDecode = ls_ms() - t0 - tR;
     return LS_OK;
 }
 
@@ -243,14 +265,14 @@ static int stack_px(int c, int i) { int n = S.cnt[i]; if (!n) return PED;
 static int src_px(int stack, int c, int i) { return stack ? stack_px(c, i) : S.cur[c][i]; }
 
 /* cell medians (low quantile keeps nebula out), global level and noise */
-static void measure_bg(int stack, int bg[3], int sigma[3]) {
+static void measure_bg(int stack, int bg[3], int sigma[3], int every) {
     static u16 smp[1024], dev[MAXCX * MAXCY * 16], med[MAXCX * MAXCY]; int w = S.w, h = S.h;
     S.cx = (w + CELL / 2) / CELL; S.cy = (h + CELL / 2) / CELL; if (S.cx < 1) S.cx = 1; if (S.cy < 1) S.cy = 1;
     for (int c = 0; c < 3; c++) {
         int nd = 0, nm = 0;
         for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) {
             int xa = i * w / S.cx, xb = (i + 1) * w / S.cx, ya = j * h / S.cy, yb = (j + 1) * h / S.cy, n = 0;
-            for (int y = ya + 1; y < yb; y += 3) for (int x = xa + 1; x < xb; x += 3) {
+            for (int y = ya + 1; y < yb; y += every) for (int x = xa + 1; x < xb; x += every) {
                 int k = y * w + x; if (stack && S.cnt[k] * 2 < S.nframes) continue;
                 if (n < 1024) smp[n++] = src_px(stack, c, k); }
             if (n < 20) { S.mesh[c][j][i] = 0; continue; }
@@ -397,7 +419,7 @@ static int need_matches(void) { int m = S.nref < S.nstar ? S.nref : S.nstar; m =
 int ls_stack(int clip) {
     if (!S.w || !S.cur[0]) return LS_E_FORMAT;
     if (S.nframes >= MAXFRAMES) return LS_E_SIZE;
-    ls_phase = "background"; measure_bg(0, S.bg, S.sigma); ls_phase = "stars"; find_stars(); ls_phase = "match";
+    ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); ls_phase = "stars"; find_stars(); ls_phase = "match";
     int w = S.w, h = S.h, n = w * h;
     if (S.nstar < 5) { S.nrej++; return LS_R_STARS; }
     if (S.nframes == 0) {
@@ -482,7 +504,7 @@ void ls_info(int *o) {
     if (S.haveLast) { float cx = S.w * .5f, cy = S.h * .5f;
         o[I_DX10] = (int)((S.last.a * cx - S.last.b * cy + S.last.tx - cx) * 10 * S.bin); o[I_DY10] = (int)((S.last.b * cx + S.last.a * cy + S.last.ty - cy) * 10 * S.bin);
         o[I_ROTMDEG] = rot_mdeg(S.last.a, S.last.b); }
-    o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot;
+    o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot; o[I_TREAD] = S.tRead; o[I_TDECODE] = S.tDecode; o[I_RAWW] = S.rw; o[I_RAWH] = S.rh;
 }
 void ls_test_transform(int *o) { o[0] = (int)(S.last.a * 65536); o[1] = (int)(S.last.b * 65536); o[2] = (int)(S.last.tx * 65536); o[3] = (int)(S.last.ty * 65536); }
 
@@ -529,20 +551,45 @@ static void fit_gradient(int c, int sigma16) {
     }
 }
 
-/* Colour comes from a 4x4-binned, blurred copy wherever the signal is near the noise: the eye does not miss
- * fine colour there, and the red/blue speckle of a short stack goes away. */
+/* ---- display. The camera's processor has no floating point, no fast division and a small cache, so the picture is made a
+ * source row at a time, and whatever is the same along a row or a column is worked out beforehand. */
+#define MAXW (CELL * MAXCX)
+static void mean_row(int stack, int c, int y, int x0, int x1, u16 *out) {      /* averages of one row, out[x0..x1) */
+    int o = y * S.w; if (!stack) { memcpy(out + x0, S.cur[c] + o + x0, (x1 - x0) * 2); return; }
+    const u32 *s = S.sum[c] + o; const u16 *n = S.cnt + o; int N = S.nframes; u32 q = N > 1 ? S.recip[N] : 0, half = N / 2;
+    if (N == 1) { for (int x = x0; x < x1; x++) out[x] = n[x] ? s[x] : PED; return; }
+    for (int x = x0; x < x1; x++) { int k = n[x];
+        if (k == N) out[x] = (u16)((u64)(s[x] + half) * q >> 32);
+        else out[x] = k > 1 ? (u16)((u64)(s[x] + k / 2) * S.recip[k] >> 32) : k ? s[x] : PED; }
+}
+
+/* Colour comes from a 4x4-binned, blurred copy wherever the signal is near the noise: the eye does not miss fine colour
+ * there, and the red/blue speckle of a short stack goes away. */
 static int build_chroma(int stack) {
-    int w = S.w / 4, h = S.h / 4, n = w * h; if (chrN < n) { free(chr); chr = malloc(n * 6); chrN = chr ? n : 0; if (!chr) return 0; }
-    for (int c = 0; c < 3; c++) for (int y = 0; y < h; y++) { u16 *o = chr + c * n + y * w;
-        for (int x = 0; x < w; x++) { u32 t = 0; for (int j = 0; j < 4; j++) { int i = (y * 4 + j) * S.w + x * 4; t += src_px(stack, c, i) + src_px(stack, c, i + 1) + src_px(stack, c, i + 2) + src_px(stack, c, i + 3); }
-            o[x] = t >> 4; } }
+    int w = S.w / 4, h = S.h / 4, n = w * h; static u16 row[MAXW]; static u32 t[MAXW / 4]; static u16 blur[2][MAXW / 4];
+    if (chrN < n) { free(chr); chr = malloc(n * 6); chrN = chr ? n : 0; if (!chr) return 0; }
+    for (int c = 0; c < 3; c++) {
+        u16 *o = chr + c * n;
+        for (int y = 0; y < h; y++, o += w) { memset(t, 0, w * 4);
+            for (int j = 0; j < 4; j++) { mean_row(stack, c, y * 4 + j, 0, w * 4, row); const u16 *q = row;
+                for (int x = 0; x < w; x++, q += 4) t[x] += q[0] + q[1] + q[2] + q[3]; }
+            for (int x = 0; x < w; x++) o[x] = t[x] >> 4; }
+        o = chr + c * n;                                   /* 1 2 1 both ways, in place with two rows in hand */
+        for (int y = 1; y < h - 1; y++) { u16 *b = blur[y & 1]; const u16 *q = o + y * w;
+            for (int x = 1; x < w - 1; x++) b[x] = (q[x-w-1] + q[x-w+1] + q[x+w-1] + q[x+w+1] + 2 * (q[x-w] + q[x+w] + q[x-1] + q[x+1]) + 4 * q[x]) >> 4;
+            if (y > 1) memcpy(o + (y - 1) * w + 1, blur[~y & 1] + 1, (w - 2) * 2); }
+        memcpy(o + (h - 2) * w + 1, blur[h & 1] + 1, (w - 2) * 2);
+    }
     return 1;
 }
+/* background at source column x of a row whose cells are in rc (value * 256) */
+static int bg_at(const u32 *rc, int cell, int frac) { return (rc[cell] * (256 - frac) + rc[cell + 1] * frac) >> 16; }
 
 int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     static const u8 bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-    int w = S.w, h = S.h, stack = source == 0; if (!w || !dst || (stack && !S.nframes)) return LS_E_FORMAT;
-    ls_phase = "render"; int bg[3], sg[3]; measure_bg(stack, bg, sg);
+    static u16 xs[MAXW], lxs[MAXW], rows[3][4][MAXW]; static u8 cellOf[MAXW], fracOf[MAXW]; static int chroma[MAXW / 4][3];
+    int w = S.w, h = S.h, stack = source == 0; if (!w || !dst || dw > MAXW || (stack && !S.nframes)) return LS_E_FORMAT;
+    ls_phase = "render"; int bg[3], sg[3]; measure_bg(stack, bg, sg, 5);
     int sh = build_lut(sg[1], p[P_STRETCH], p[P_BLACK]);
     int gain[3] = { S.wbR * clampi(p[P_RGAIN], 20, 300) / 100, 256, S.wbB * clampi(p[P_BGAIN], 20, 300) / 100 };
     int sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
@@ -551,48 +598,75 @@ int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     else { step = zoom == 1 ? 4096 : zoom == 2 ? 2048 : 1024; x0 = p[P_PANX] * (w << 2) - dw * step / 2; y0 = p[P_PANY] * (h << 2) - dh * step / 2;
         /* pan is 0..1024 of the frame: 1024 << 2 == 1 << 12 */
         int mx = (w << 12) - dw * step, my = (h << 12) - dh * step; x0 = mx < 0 ? mx / 2 : clampi(x0, 0, mx); y0 = my < 0 ? my / 2 : clampi(y0, 0, my); }
-    K = clampi(p[P_NR], 0, 3) + (zoom == 0 && step > 4600 ? 2 : 1); if (zoom > 1 && K < 2) K = 2;
-    int kdiv = 65536 / (K * K), mode = p[P_BG], cw = w / 4, ch = h / 4, cn = cw * ch, useChr = build_chroma(stack), nz = (sg[1] >> 4) * 2 + 4, nzk = (256 << 8) / (nz * 3);
+    K = clampi(p[P_NR], 0, 2) + (zoom == 0 && step > 4600 ? 2 : 1); if (zoom > 1 && K < 2) K = 2;
+    if (p[P_NR] >= 3) K = 4;
+    int kdiv = 65536 / (K * K), mode = p[P_BG], cw = w / 4, ch = h / 4, cn = cw * ch, useChr = build_chroma(stack);
+    int nz = (sg[1] >> 4) * 2 + 4, nzk = (256 << 8) / (nz * 3), top = nz * 4 + 2;
     if (mode == 2) for (int c = 0; c < 3; c++) fit_gradient(c, sg[c]);
+    /* camera RGB to brightness in one step: luminance weights x colour matrix x gains, Q10 */
+    int ky[3]; for (int c = 0; c < 3; c++) ky[c] = (((CM[0][c] * 77 + CM[1][c] * 150 + CM[2][c] * 29) >> 8) * gain[c]) >> 8;
+
+    int dx0 = dw, dx1 = 0, sx1 = 0, sx0 = w;           /* the columns that fall on the picture */
+    for (int x = 0; x < dw; x++) { int sxq = x0 + x * step, sx = sxq >> 12; if (sxq < 0 || sx >= w) continue;
+        if (x < dx0) dx0 = x;
+        dx1 = x + 1; int xa = clampi(sx - (K - 1) / 2, 0, w - K); xs[x] = xa; lxs[x] = clampi(sx >> 2, 1, cw - 2);
+        if (xa < sx0) sx0 = xa;
+        if (xa + K > sx1) sx1 = xa + K;
+        int mx = clampi(((sx * S.cx) << 8) / w - 128, 0, (S.cx - 1) << 8); cellOf[x] = mx >> 8; fracOf[x] = mx & 255; }
+    int have[4] = { -1, -1, -1, -1 }, lastLy = -1, lastMy = -1; u32 rc[3][MAXCX + 1];
+    for (int c = 0; c < 3; c++) for (int i = 0; i <= S.cx; i++) rc[c][i] = (u32)(mode == 0 ? PED : bg[c]) << 8;
     for (int y = 0; y < dh; y++) {
         int syq = y0 + y * step, sy = syq >> 12; u16 *d = dst + y * dw;
-        if (syq < 0 || sy >= h) { memset(d, 0, dw * 2); continue; }
+        if (syq < 0 || sy >= h || dx1 <= dx0) { memset(d, 0, dw * 2); continue; }
+        if (dx0) memset(d, 0, dx0 * 2);
+        if (dx1 < dw) memset(d + dx1, 0, (dw - dx1) * 2);
         int ya = clampi(sy - (K - 1) / 2, 0, h - K);
-        int my = clampi((int)(((sy * S.cy) << 8) / h) - 128, 0, (S.cy - 1) << 8), mj = my >> 8, mfy = my & 255, mj1 = mj + 1 < S.cy ? mj + 1 : mj;
-        for (int x = 0; x < dw; x++) {
-            int sxq = x0 + x * step, sx = sxq >> 12; if (sxq < 0 || sx >= w) { d[x] = 0; continue; }
-            int xa = clampi(sx - (K - 1) / 2, 0, w - K), c3[3];
-            int mi = 0, mfx = 0, mi1 = 0;
-            if (mode == 2) { int mx = clampi(((sx * S.cx) << 8) / w - 128, 0, (S.cx - 1) << 8); mi = mx >> 8; mfx = mx & 255; mi1 = mi + 1 < S.cx ? mi + 1 : mi; }
-            int lx = clampi(sx >> 2, 1, cw - 2), ly = clampi(sy >> 2, 1, ch - 2), lo[3] = { 0, 0, 0 };
-            for (int c = 0; c < 3; c++) { int t = 0;
-                for (int j = 0; j < K; j++) { int i = (ya + j) * w + xa; for (int q = 0; q < K; q++, i++) t += src_px(stack, c, i); }
-                t = (int)(((u64)(u32)t * kdiv) >> 16);
-                int b = bg[c];
-                if (mode == 0) b = PED;
-                else if (mode == 2) { const u16 *r0 = S.mesh[c][mj], *r1 = S.mesh[c][mj1];
-                    int u = r0[mi] * (256 - mfx) + r0[mi1] * mfx, v = r1[mi] * (256 - mfx) + r1[mi1] * mfx;
-                    b = (int)(((u64)(u32)u * (256 - mfy) + (u64)(u32)v * mfy) >> 16); }
-                t = (t - b) * gain[c] >> 8; c3[c] = t > 61439 ? 61439 : t < -8192 ? -8192 : t;
-                if (useChr) { const u16 *q = chr + c * cn + ly * cw + lx;
-                    int l = (q[-cw-1] + q[-cw+1] + q[cw-1] + q[cw+1] + 2 * (q[-cw] + q[cw] + q[-1] + q[1]) + 4 * q[0]) >> 4;
-                    lo[c] = clampi((l - b) * gain[c] >> 8, -8192, 61439); } }
-            #define MIX(v, o) int o##r = (CM[0][0] * v[0] + CM[0][1] * v[1] + CM[0][2] * v[2]) >> 10, \
-                o##g = (CM[1][0] * v[0] + CM[1][1] * v[1] + CM[1][2] * v[2]) >> 10, \
-                o##b = (CM[2][0] * v[0] + CM[2][1] * v[1] + CM[2][2] * v[2]) >> 10
-            MIX(c3, h_); int Y = (h_r * 77 + h_g * 150 + h_b * 29) >> 8, r = h_r - Y, g = h_g - Y, bl = h_b - Y;
-            if (useChr) { int a = (Y - nz) * nzk >> 8;                    /* 0 in the noise, 256 well above it */
-                if (a < 256) { MIX(lo, l_); int Yl = (l_r * 77 + l_g * 150 + l_b * 29) >> 8; if (a < 0) a = 0;
-                    r = ((l_r - Yl) * (256 - a) + r * a) >> 8; g = ((l_g - Yl) * (256 - a) + g * a) >> 8; bl = ((l_b - Yl) * (256 - a) + bl * a) >> 8; } }
-            r = Y + (r * sat >> 8) + sh; g = Y + (g * sat >> 8) + sh; bl = Y + (bl * sat >> 8) + sh;
+        for (int k = ya; k < ya + K; k++) if (have[k & 3] != k) { for (int c = 0; c < 3; c++) mean_row(stack, c, k, sx0, sx1, rows[c][k & 3]); have[k & 3] = k; }
+        int my = clampi((int)(((sy * S.cy) << 8) / h) - 128, 0, (S.cy - 1) << 8), newBg = mode == 2 && my != lastMy;
+        if (newBg) { int mj = my >> 8, f = my & 255, mj1 = mj + 1 < S.cy ? mj + 1 : mj; lastMy = my;
+            for (int c = 0; c < 3; c++) { for (int i = 0; i < S.cx; i++) rc[c][i] = S.mesh[c][mj][i] * (256 - f) + S.mesh[c][mj1][i] * f;
+                rc[c][S.cx] = rc[c][S.cx - 1]; } }
+        int ly = clampi(sy >> 2, 1, ch - 2);
+        if (useChr && (ly != lastLy)) { lastLy = ly;           /* colour minus brightness of each 4x4 block of this row */
+            const u16 *q = chr + ly * cw;
+            for (int x = sx0 >> 2; x <= (sx1 - 1) >> 2 && x < cw; x++) { int v[3], mx = clampi(((x * 4 + 2) * S.cx << 8) / w - 128, 0, (S.cx - 1) << 8);
+                for (int c = 0; c < 3; c++) v[c] = clampi((q[c * cn + x] - bg_at(rc[c], mx >> 8, mx & 255)) * gain[c] >> 8, -8192, 61439);
+                int a = (CM[0][0] * v[0] + CM[0][1] * v[1] + CM[0][2] * v[2]) >> 10, b = (CM[1][0] * v[0] + CM[1][1] * v[1] + CM[1][2] * v[2]) >> 10,
+                    e = (CM[2][0] * v[0] + CM[2][1] * v[1] + CM[2][2] * v[2]) >> 10, Y = (a * 77 + b * 150 + e * 29) >> 8;
+                chroma[x][0] = (a - Y) * sat >> 8; chroma[x][1] = (b - Y) * sat >> 8; chroma[x][2] = (e - Y) * sat >> 8; } }
+        const u16 *R[4], *G[4], *B[4]; for (int k = 0; k < K; k++) { int i = (ya + k) & 3; R[k] = rows[0][i]; G[k] = rows[1][i]; B[k] = rows[2][i]; }
+        const u8 *dith = bayer[y & 3]; int night = p[P_NIGHT], low = p[P_DEPTH4];
+        for (int x = dx0; x < dx1; x++) {
+            int xa = xs[x], t0, t1, t2;
+            if (K == 1) { t0 = R[0][xa]; t1 = G[0][xa]; t2 = B[0][xa]; }
+            else if (K == 2) { t0 = (R[0][xa] + R[0][xa + 1] + R[1][xa] + R[1][xa + 1]) >> 2; t1 = (G[0][xa] + G[0][xa + 1] + G[1][xa] + G[1][xa + 1]) >> 2;
+                t2 = (B[0][xa] + B[0][xa + 1] + B[1][xa] + B[1][xa + 1]) >> 2; }
+            else { u32 a = 0, b = 0, e = 0; for (int k = 0; k < K; k++) for (int q = xa; q < xa + K; q++) { a += R[k][q]; b += G[k][q]; e += B[k][q]; }
+                t0 = (int)((u64)a * kdiv >> 16); t1 = (int)((u64)b * kdiv >> 16); t2 = (int)((u64)e * kdiv >> 16); }
+            int ce = cellOf[x], f = fracOf[x]; t0 -= bg_at(rc[0], ce, f); t1 -= bg_at(rc[1], ce, f); t2 -= bg_at(rc[2], ce, f);
+            int r, g, bl, Y = (ky[0] * (t0 >> 2) + ky[1] * (t1 >> 2) + ky[2] * (t2 >> 2)) >> 8;
+            const int *co = chroma[lxs[x]];
+            if (useChr && Y <= nz) { r = Y + co[0]; g = Y + co[1]; bl = Y + co[2]; }          /* most of the sky */
+            else {
+                t0 = t0 * gain[0] >> 8; t2 = t2 * gain[2] >> 8; if (t0 > 61439) t0 = 61439;
+                if (t1 > 61439) t1 = 61439;
+                if (t2 > 61439) t2 = 61439;
+                r = (CM[0][0] * t0 + CM[0][1] * t1 + CM[0][2] * t2) >> 10; g = (CM[1][0] * t0 + CM[1][1] * t1 + CM[1][2] * t2) >> 10;
+                bl = (CM[2][0] * t0 + CM[2][1] * t1 + CM[2][2] * t2) >> 10; Y = (r * 77 + g * 150 + bl * 29) >> 8;
+                r = (r - Y) * sat >> 8; g = (g - Y) * sat >> 8; bl = (bl - Y) * sat >> 8;
+                if (useChr && Y < top) { int a = clampi((Y - nz) * nzk >> 8, 0, 256), b = 256 - a;      /* 0 in the noise, 256 well above it */
+                    r = (co[0] * b + r * a) >> 8; g = (co[1] * b + g * a) >> 8; bl = (co[2] * b + bl * a) >> 8; }
+                r += Y; g += Y; bl += Y;
+            }
+            r += sh; g += sh; bl += sh;
             r = r <= 0 ? 0 : r < 4096 ? S.lut1[r] : S.lut2[(r > 65535 ? 65535 : r) >> 4];
             g = g <= 0 ? 0 : g < 4096 ? S.lut1[g] : S.lut2[(g > 65535 ? 65535 : g) >> 4];
             bl = bl <= 0 ? 0 : bl < 4096 ? S.lut1[bl] : S.lut2[(bl > 65535 ? 65535 : bl) >> 4];
-            if (p[P_NIGHT]) { r = (r * 77 + g * 150 + bl * 29) >> 8; g = bl = 0; }
-            int di = bayer[y & 3][x & 3];
-            if (p[P_DEPTH4]) {                         /* the camera's RGBA4444 framebuffer: dither to 4 bits here */
-                r = clampi(r + di, 0, 255) >> 4; g = clampi(g + di, 0, 255) >> 4; bl = clampi(bl + di, 0, 255) >> 4;
-                if (p[P_NIGHT]) g = bl = 0;
+            if (night) { r = (r * 77 + g * 150 + bl * 29) >> 8; g = bl = 0; }
+            int di = dith[x & 3];
+            if (low) {                                 /* the camera's RGBA4444 framebuffer: dither to 4 bits here */
+                r += di; g += di; bl += di; r = r > 255 ? 15 : r >> 4; g = g > 255 ? 15 : g >> 4; bl = bl > 255 ? 15 : bl >> 4;
+                if (night) g = bl = 0;
                 d[x] = (r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | (bl << 1 | bl >> 3); continue;
             }
             r += di >> 1; g += di >> 2; bl += di >> 1;

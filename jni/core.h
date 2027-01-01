@@ -22,10 +22,11 @@ enum { P_STRETCH, P_BLACK, P_SAT, P_RGAIN, P_BGAIN, P_BG, P_NR, P_ZOOM,
        P_PANX, P_PANY, P_NIGHT, P_DEPTH4, P_COUNT };
 
 enum { I_FRAMES, I_REJECTED, I_STARS, I_MATCHED, I_FWHM10, I_DX10, I_DY10,
-       I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_COUNT };
+       I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_TREAD, I_TDECODE, I_RAWW, I_RAWH, I_COUNT };
 
 extern const char *volatile ls_phase;        /* what the engine is doing, for the crash report */
 void ls_crash_init(const char *file);
+int  ls_ms(void);                             /* a clock in milliseconds */
 int  ls_init(int bin);                       /* 4 or 8 */
 void ls_free(void);
 void ls_reset(void);

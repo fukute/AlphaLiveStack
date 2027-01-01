@@ -8,8 +8,8 @@
 > **AI による生成について**　このリポジトリのソースコード・テスト・ドキュメントは、AI（Anthropic の Claude）が
 > 生成したものです。作者は機能の指示と、実際の機材での動作確認を行います。
 
-> **開発中です**　α7S の実機で、導入・起動・ピント合わせ画面までは動いています。撮影は、撮った直後にカメラが再起動する
-> 問題を直しているところです（[実機で分かったこと](docs/DEVELOPMENT.md#実機で分かったこと)）。
+> **開発中です**　α7S の実機で、撮影・位置合わせ・合成・表示・保存まで動くことを確かめました（室内、1/20 秒）。星空での確認は
+> これからです（[実機で分かったこと](docs/DEVELOPMENT.md#実機で分かったこと)）。
 
 ![画面（模擬データ）](docs/images/screens.png)
 
@@ -89,6 +89,7 @@ Linux や、手で用意する方法は[開発者向けメモ](docs/DEVELOPMENT.
 
 ```bash
 tools/camera_debug.sh card      # out/camera/latest に LOG.TXT・CRASH.TXT・LOGCAT.TXT などを集める
+tools/camera_debug.sh sample    # 加えて、最新の RAW・FITS・JPEG を 1 枚ずつ（画像処理の確認用）
 ```
 
 動かしながら見るときは Wi-Fi を使います（USB でつないでいる間はカメラのアプリは動きません）：

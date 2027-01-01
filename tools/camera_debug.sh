@@ -2,6 +2,7 @@
 # Gets the app's records off the camera, to see why it stopped.
 #   tools/camera_debug.sh card             copy them from the memory card: in a card reader, or the camera connected with
 #                                          "USB Connection: Mass Storage"
+#   tools/camera_debug.sh sample           the same, and the newest RAW file and results: to check the processing on real data
 #   tools/camera_debug.sh wifi 192.168.x.x watch the camera's own log live while the app runs, until Ctrl-C. Needs
 #                                          OpenMemories: Tweak on the camera (tools/install_camera.sh tweak), with
 #                                          Developer > Enable Wifi and Enable ADB ticked; it shows the address
@@ -18,11 +19,16 @@ finish() {
   echo; echo "saved in $PWD/out/camera/latest:"; ls out/camera/latest
 }
 case ${1:-} in
-  card)
+  card|sample)
     FOUND=
     for v in ${CAMERA_VOLUMES:-/Volumes/* /media/"${USER:-}"/* /run/media/"${USER:-}"/*}; do if [ -d "$v/LIVESTK" ]; then FOUND=$v; fi; done
     [ -n "$FOUND" ] || die "no card with a LIVESTK folder is mounted. Put the card in a reader, or set the camera to USB Connection: Mass Storage and connect it"
-    mkdir -p "$D"; cp "$FOUND"/LIVESTK/*.TXT "$D"/; echo "card: $FOUND"; finish ;;
+    mkdir -p "$D"; cp "$FOUND"/LIVESTK/*.TXT "$D"/; echo "card: $FOUND"
+    if [ "$1" = sample ]; then
+      for f in "$(ls "$FOUND"/DCIM/*/*.ARW 2>/dev/null | tail -n 1)" "$(ls "$FOUND"/LIVESTK/*.FIT 2>/dev/null | tail -n 1)" "$(ls "$FOUND"/LIVESTK/*.JPG 2>/dev/null | tail -n 1)"; do
+        if [ -n "$f" ]; then cp "$f" "$D"/; echo "copied $(basename "$f")"; fi; done
+    fi
+    finish ;;
   wifi)
     IP=${2:-}; [ -n "$IP" ] || die "usage: $0 wifi <address shown in OpenMemories: Tweak>"
     ADB=$(command -v adb || true); if [ -z "$ADB" ] && [ -n "${ANDROID_HOME:-}" ]; then ADB=$ANDROID_HOME/platform-tools/adb; fi
@@ -37,5 +43,5 @@ case ${1:-} in
     for f in LOG CRASH LOGCAT DMESG; do "$ADB" -s "$S" pull /mnt/sdcard/LIVESTK/$f.TXT "$D/" >/dev/null 2>&1 || true; done
     "$ADB" -s "$S" shell dmesg > "$D/DMESG-LIVE.TXT" 2>&1 || true
     finish ;;
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

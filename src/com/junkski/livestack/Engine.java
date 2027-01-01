@@ -37,6 +37,7 @@ final class Engine {
     private volatile int generation, pending;
     private volatile boolean fast, clip = true;
     private File last;                    // find thread only
+    private long drawn;
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
     private int totalMs, lastIso, darkCount, bin, seen;
     private volatile int shot, storedShot;      // counts shots taken, and the last of them the camera reported as saved
@@ -159,6 +160,10 @@ final class Engine {
 
     private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
         long t0 = SystemClock.uptimeMillis();
+        if (bin == 4 && info()[Native.I_FRAMES] == 0) {                  // about 20 MB for a whole α7S frame
+            int kb = Diag.availableKb();
+            if (kb >= 0 && kb < 26000) { bin = 8; Native.init(8); say("メモリが少ないため軽量で処理します"); Card.log("engine: only " + kb + " KB available"); }
+        }
         int r = Native.E_SHORT;
         boolean talk = seen++ < 3;                                       // the first frames step by step: this is where a run dies
         if (talk) Card.log("> load " + f.getName() + Diag.memory());
@@ -183,11 +188,12 @@ final class Engine {
         if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
         frame(r, (int) (t2 - t0));
         if (talk) Card.log("> render");
-        renderNow();
+        boolean skip = pending > 1 && t2 - drawn < 12000;                // behind: count the next frame first, draw later
+        if (!skip) { renderNow(); drawn = SystemClock.uptimeMillis(); }
         int[] in = info();
         Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
                 + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " hot " + in[13]
-                + " | load " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms");
+                + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms");
     }
 
     private static int[] info() { int[] i = new int[Native.I_COUNT]; Native.info(i); return i; }

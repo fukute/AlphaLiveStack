@@ -38,6 +38,9 @@ void ls_crash_init(const char *file) {
     done = 1; KAct a = { (void *)on_signal, 0, 4 /* SA_SIGINFO */, 0 };
     for (int k = 0; k < 5; k++) sc(67, SIGS[k], (long)&a, (long)&old[k]);
 }
+int ls_ms(void) { long t[2] = { 0, 0 }; sc(263, 1, (long)t, 0); return (int)(t[0] * 1000 + t[1] / 1000000); }
 #else
+#include <time.h>
+int ls_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
 void ls_crash_init(const char *file) { (void)file; }
 #endif

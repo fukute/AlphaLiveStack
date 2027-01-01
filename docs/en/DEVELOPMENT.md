@@ -71,15 +71,19 @@ GitHub Actions does all of this, from setting up to testing, on Linux, an Apple 
 
 α7S (Android 2.3.7, four ARMv7 cores, 204 MB of memory with about 100 MB free or cached, a 24 MB Java heap per app):
 
-* Installing, starting, live view, reading ISO and shutter speed, and writing to the card work
+* With 0.3 everything from shooting to saving worked (indoors, 1/20 s, silent shutter, APS-C area, 7 frames). Per frame: reading
+  1.2–2.0 s, aligning and adding 0.3 s, drawing 1.2–1.4 s. The end of a shot is reported after about 0.1 s, its saving (once per
+  shot, a name without extension) after about 1 s
+* 0.4 decodes and draws a little over twice as fast on an emulator. The times on the camera are in the `frame` lines of `LOG.TXT`
 * With 0.1 and 0.2 the camera itself restarted on shooting (the log stops after `shoot: shutter 0`, no picture was saved). They
   used `Camera.takePicture` with **RAW alone** and ordered the next shot without waiting for the last one to be saved. Crashes
   when an app shoots RAW alone are reported for the α6000 and α5000
   ([Recipe Lab's FAQ](https://github.com/voxivoid/recipe-lab-sony-pmca/blob/main/docs/FAQ.md),
   [BetterManual #8](https://github.com/obs1dium/BetterManual/issues/8))
-* What 0.3 does about it: it shoots RAW+JPEG, uses `burstableTakePicture` like other camera apps and calls `cancelTakePicture`
-  at once in the callback. It neither shoots again nor reads the card until the camera reports the shot as saved. On the start
-  after a restart during a shot it turns silent shooting and RAW alone off. **Which of these matters has not been established**
+* 0.3 ended the restarts. What changed: it shoots RAW+JPEG, uses `burstableTakePicture` like other camera apps, calls
+  `cancelTakePicture` at once in the callback, and neither shoots again nor reads the card until the camera reports the shot as
+  saved. **Which of these matters has not been established.** On the start after a restart during a shot, silent shooting and RAW
+  alone are turned off
 
-Not known yet: time per frame, whether silent shooting, the magnifier and the high colour depth display work, HDMI output, heat and
-battery life in continuous shooting.
+Not known yet: accuracy under the stars, time and memory with the full-frame area, long exposures, the high colour depth display, HDMI
+output, heat and battery life in continuous shooting.
