@@ -132,7 +132,7 @@ public  void stopPreviewMagnification() { throw new RuntimeException(); }
 public  void stopTrackingFocus() { throw new RuntimeException(); }
 public  void stopZoom() { throw new RuntimeException(); }
 public  void withSupportedParameters(boolean a0) { throw new RuntimeException(); }
-public static class GammaTable {
+public static class GammaTable extends com.sony.scalar.hardware.DeviceBuffer {
 public  boolean isPictureEffectGammaForceOff() { throw new RuntimeException(); }
 public  void setPictureEffectGammaForceOff(boolean a0) { throw new RuntimeException(); }
 }

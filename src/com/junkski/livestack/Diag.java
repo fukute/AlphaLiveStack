@@ -44,6 +44,13 @@ final class Diag {
         return s.lastIndexOf(" shoot: ") > Math.max(s.lastIndexOf(" frame "), s.lastIndexOf(" key trash"));
     }
 
+    /** the settings of Live with which the run before this one died, before the first picture; -1 when it was something else */
+    static int diedLive() {
+        String s = tail(700), key = " live: open, way ";
+        int at = s.lastIndexOf(key);
+        return at < 0 || s.indexOf(" live: ", at + key.length()) > 0 || s.length() <= at + key.length() ? -1 : s.charAt(at + key.length()) - '0';
+    }
+
     static void catchExceptions() {
         final Thread.UncaughtExceptionHandler system = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {

@@ -21,6 +21,17 @@ int main(int c, char **v) {
     struct JNINativeInterface_ t; memset(&t, 0, sizeof t); t.GetStringUTFChars = gs; t.ReleaseStringUTFChars = rs; t.GetArrayLength = al;
     t.GetIntArrayRegion = gi; t.SetIntArrayRegion = si; t.GetDirectBufferAddress = da; t.GetDirectBufferCapacity = dc; JNIEnv env = &t, *e = &env;
     lib = dlopen(v[1], RTLD_NOW); if (!lib) { puts(dlerror()); return 1; }
+    if (!strcmp(v[2], "live")) {            /* harness lib live dir groups per flags: w x h RGBA pictures, `per` of them averaged into each frame */
+        int g = atoi(v[4]), per = atoi(v[5]), fl = atoi(v[6]), w = 640, h = 424, inf[32] = { 31 }, P[13] = { 12, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0 }; char q[300];
+        unsigned char *px = malloc(w * h * 4); unsigned short *fb = malloc(640 * 480 * 2); J(init, jint, jint)(e, 0, 4);
+        printf("end without pictures %d\n", J(liveEnd, jint)(e, 0));
+        for (int i = 0; i < g; i++) { double a = now(); int r = 0; for (int k = 0; k < per; k++) { sprintf(q, "%s/%03d.rgba", v[3], i * per + k); FILE *f = fopen(q, "rb"); if (!f) { puts(q); return 1; } if (fread(px, 4, w * h, f) != w * h) return 1; fclose(f);
+                r |= J(liveAdd, jint, jobject, jint, jint)(e, 0, (jobject)px, w, h); }
+            r |= J(liveEnd, jint)(e, 0); double b = now(); int s = J(stack, jint, jint)(e, 0, fl); double d = now(); int o = J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); double f = now();
+            J(info, void, jintArray)(e, 0, (jintArray)inf);
+            printf("live %d add %d stack %d render %d | n %d rej %d stars %d d %.1f,%.1f rot %.3f sig %.1f | %.0f %.0f %.0f ms\n", i, r, s, o, inf[1], inf[2], inf[3], inf[6] / 10., inf[7] / 10., inf[8] / 1000., inf[10] / 10., b - a, d - b, f - d); }
+        ppm("out/live.ppm", fb, 640, 480); printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/live.fit", 1000, 12800));
+        J(free, void)(e, 0); free(fb); free(px); return 0; }
     int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2000 * 1000 * 2);
     if (getenv("CRASH")) { J(crashFile, void, jstring)(e, 0, (jstring)getenv("CRASH")); int P[13] = { 12, 6, 5, 4, 100, 100, 2 }; J(init, jint, jint)(e, 0, 4); sprintf(p, "%s/DSC00001.ARW", v[2]);
         J(load, jint, jstring, jint)(e, 0, (jstring)p, 0); J(stack, jint, jint)(e, 0, 1); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)16, 640, 480, (jintArray)P, 0); return 0; }

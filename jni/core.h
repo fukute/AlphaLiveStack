@@ -15,6 +15,10 @@
 #define LS_R_MATCH    11   /* rejected: could not align */
 #define LS_R_CLOUD    12   /* rejected: transparency dropped */
 
+#define LS_CLIP        1   /* leave out pixels far above the mean: satellites, aircraft */
+#define LS_NOALIGN     2   /* stack as it is: no stars needed */
+#define LS_LIVE_MAX    8
+
 /* pedestal in 16-bit units, keeps noise below black from clipping */
 #define PED 4096
 
@@ -31,7 +35,9 @@ int  ls_init(int bin);                       /* 4 or 8 */
 void ls_free(void);
 void ls_reset(void);
 int  ls_load(const char *path, int fast);    /* decode + bin into the current frame */
-int  ls_stack(int clip);                     /* register the current frame and add it */
+int  ls_stack(int flags);                    /* register the current frame and add it; LS_CLIP, LS_NOALIGN */
+int  ls_live_add(const uint8_t *rgba, int w, int h);  /* up to LS_LIVE_MAX live-view pictures, 8 bits sRGB, averaged into ... */
+int  ls_live_end(void);                      /* ... the current frame */
 int  ls_dark_begin(void);
 int  ls_dark_add(void);                      /* add the current frame (loaded w/o dark) to the master dark */
 int  ls_dark_end(void);

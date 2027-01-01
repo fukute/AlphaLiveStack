@@ -17,7 +17,10 @@ import java.util.List;
  */
 final class Engine {
     interface Listener {
-        void onFrame(int result, int[] info, int ms);
+        /** totalMs: light gathered so far */
+        void onFrame(int result, int[] info, int ms, int totalMs);
+        /** the live view gave no pictures */
+        void onNoLive();
         void onImage();
         void onDark(int done, int total, boolean ok);
         void onMessage(String text);
@@ -35,7 +38,7 @@ final class Engine {
     final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
 
     private volatile int generation, pending;
-    private volatile boolean fast, clip = true;
+    private volatile boolean fast, clip = true, align = true;
     private File last;                    // find thread only
     private long drawn;
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
@@ -62,7 +65,8 @@ final class Engine {
     }
 
     int pending() { return pending; }
-    void setOptions(boolean fastRead, boolean reject) { fast = fastRead; clip = reject; }
+    void setOptions(boolean fastRead, boolean reject, boolean toStars) { fast = fastRead; clip = reject; align = toStars; }
+    private int flags() { return (clip ? Native.CLIP : 0) | (align ? 0 : Native.NOALIGN); }
 
     /** 4 or 8; empties the stack */
     void setBinning(final int b) {
@@ -183,7 +187,7 @@ final class Engine {
         if (r != Native.OK) { Card.log("engine: load " + f + " = " + r); frame(r, 0); return; }
         if (dark) { addDark(exposureMs, iso); return; }
         if (talk) Card.log("> stack" + Diag.memory());
-        r = Native.stack(clip ? 1 : 0);
+        r = Native.stack(flags());
         long t2 = SystemClock.uptimeMillis();
         if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
         frame(r, (int) (t2 - t0));
@@ -200,10 +204,12 @@ final class Engine {
 
     private void frame(final int r, final int ms) {
         final int[] in = info();
-        ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms); } });
+        final int total = totalMs;
+        ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms, total); } });
     }
 
     private void renderNow() {
+        redraw = false;
         int[] p;
         synchronized (params) { p = params.clone(); }
         if (Native.render(pixels, W, H, p, 0) != Native.OK) return;
@@ -216,12 +222,13 @@ final class Engine {
     /** new display settings; only the last of several quick changes is drawn */
     void render(int[] p) {
         synchronized (params) { System.arraycopy(p, 0, params, 0, params.length); }
+        redraw = true;
         work.removeCallbacks(rerender);
         work.post(rerender);
     }
 
     /** drops what is queued and starts an empty stack, with the dark for these settings when there is one */
-    void begin(final int exposureMs, final int iso) {
+    void begin(final int exposureMs, final int iso, final boolean live) {
         generation++;
         work.post(new Runnable() { public void run() {
             if (!ready) return;
@@ -229,6 +236,7 @@ final class Engine {
             totalMs = 0;
             Native.reset();
             Native.darkClear();
+            if (live) { lastIso = iso; Card.log("engine: new stack of the live view, " + exposureMs + " ms iso " + iso); return; }
             int tag = Names.darkTag(exposureMs, iso, bin);
             File f = Card.dark(tag);
             int r = f.exists() ? Native.darkLoad(f.getPath(), tag) : Native.E_OPEN;
@@ -239,6 +247,104 @@ final class Engine {
 
     /** nothing queued is processed any more; the stack stays */
     void cancel() { generation++; }
+
+    // ---- the live view, stacked as it comes
+
+    private volatile boolean liveWanted, liveOpen, redraw, hidden;
+    private Live live;                     // work thread only, like all of it
+    private Cam liveCam;
+    private int liveMs, liveWidth, liveLog;
+    private ByteBuffer livePixels;
+
+    /** starts, or goes on with the stack there is */
+    void startLive(final Cam cam, final int width, final int exposureMs) {
+        liveWanted = liveOpen = true;
+        work.post(new Runnable() { public void run() {
+            liveCam = cam;
+            liveWidth = width;
+            liveMs = Math.max(1, exposureMs);
+            work.removeCallbacks(liveStep);
+            liveStep.run();
+        } });
+    }
+
+    void stopLive() { liveWanted = false; }
+    /** the camera is still handing out live-view pictures: no shots until it has stopped */
+    boolean liveOpen() { return liveOpen; }
+    /** waits for that; the step under way has to end first */
+    void awaitLiveClosed() {
+        long t = SystemClock.uptimeMillis();
+        while (liveOpen && SystemClock.uptimeMillis() - t < 4000) SystemClock.sleep(20);
+        if (liveOpen) Card.logNow("live: still open");
+    }
+    /** nobody is looking at the stack: do not draw it */
+    void setHidden(boolean on) { hidden = on; }
+
+    private final Live.Wanted wanted = new Live.Wanted() { public boolean still() { return liveWanted; } };
+
+    /** One round: about a second of pictures averaged (that much does not drift), lined up with the stack, added and drawn. */
+    private final Runnable liveStep = new Runnable() { public void run() {
+        try {
+            if (!liveWanted || !ready) { closeLive(); return; }
+            if (live == null) {
+                live = new Live(liveMs);
+                liveLog = 0;
+                if (!live.open(liveCam.ex(), liveWidth, wanted)) {
+                    boolean failed = liveWanted;
+                    closeLive();
+                    if (failed) noLive();
+                    return;
+                }
+            }
+            long t0 = SystemClock.uptimeMillis(), last = t0;
+            int n = 0, r = Native.OK;
+            while (liveWanted && n < Native.LIVE_MAX && (n == 0 || SystemClock.uptimeMillis() - t0 < 900)) {
+                if (redraw && !hidden) renderNow();
+                Bitmap b = live.next();
+                if (b == null) {
+                    if (live.broken() || SystemClock.uptimeMillis() - last > 8000 + 3 * liveMs) { Card.logNow("live: pictures stopped"); liveWanted = false; closeLive(); noLive(); return; }
+                    SystemClock.sleep(10);
+                    continue;
+                }
+                last = SystemClock.uptimeMillis();
+                int need = b.getWidth() * b.getHeight() * 4;
+                if (livePixels == null || livePixels.capacity() < need) livePixels = ByteBuffer.allocateDirect(need).order(ByteOrder.nativeOrder());
+                livePixels.clear();
+                b.copyPixelsToBuffer(livePixels);
+                r = Native.liveAdd(livePixels, b.getWidth(), b.getHeight());
+                b.recycle();
+                if (r != Native.OK) break;
+                n++;
+            }
+            if (n > 0 && r == Native.OK) {
+                long t1 = SystemClock.uptimeMillis();
+                Native.liveEnd();
+                r = Native.stack(flags());
+                if (r == Native.OK) totalMs += (int) Math.min((long) n * liveMs, t1 - t0);
+                long t2 = SystemClock.uptimeMillis();
+                frame(r, (int) (t2 - t0));
+                int[] in = info();
+                boolean draw = !hidden && (in[Native.I_FRAMES] <= 3 * Native.LIVE_MAX || t2 - drawn > 2L * renderMs);      // most of the time is for the light
+                if (draw) { renderNow(); drawn = SystemClock.uptimeMillis(); renderMs = drawn - t2; }
+                if (liveLog < 8 || liveLog % 30 == 0) Card.log("live " + n + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4] + " d " + in[5] + "," + in[6]
+                        + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " | pictures " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (draw ? renderMs : 0) + " ms, jpeg " + live.bytes + ", asked " + live.asked + " new " + live.fresh + (liveLog < 3 ? Diag.memory() : ""));
+                liveLog++;
+            } else if (r != Native.OK) { Card.log("live: add " + r); liveWanted = false; frame(r, 0); closeLive(); return; }
+            if (!liveWanted) { if (!hidden) renderNow(); closeLive(); return; }
+            work.post(this);
+        } catch (Throwable t) { Card.logNow("live: " + t); liveWanted = false; closeLive(); noLive(); }
+    } };
+    private long renderMs;
+
+    private void closeLive() {
+        if (live != null) live.close();
+        live = null;
+        liveCam = null;
+        livePixels = null;
+        if (!liveWanted) liveOpen = false;
+    }
+
+    private void noLive() { liveWanted = liveOpen = false; ui.post(new Runnable() { public void run() { listener.onNoLive(); } }); }
 
     // ---- dark
     void beginDark() {
@@ -301,6 +407,7 @@ final class Engine {
 
     void quit() {
         generation++;
+        liveWanted = false;
         find.post(new Runnable() { public void run() { findThread.getLooper().quit(); } });
         work.post(new Runnable() { public void run() { if (ready) Native.free(); ready = false; workThread.getLooper().quit(); } });
     }

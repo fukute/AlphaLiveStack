@@ -16,15 +16,19 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define CELL 64
 #define MAXCX 24
 #define MAXCY 18
+#ifndef MAXFRAMES
 #define MAXFRAMES 4096
+#endif
 
 typedef struct { float x, y, flux; int peak; } Star;
 typedef struct { float a, b, tx, ty; } Xf;           /* ref -> frame */
 
 static struct {
     int bin, w, h, rw, rh;
+    int live, liveN, scale;                           /* the frames are live-view pictures; how many are in cur; pixels of the source per pixel */
     u16 *cur[3]; u32 *sum[3]; u16 *cnt; u16 *dark[3];
-    int nframes, nrej, hot, darkOn, darkN;
+    int nframes, total, lastN, nrej, hot,             /* nframes: weight of the stack, halved when full; total: pictures in it */
+        darkOn, darkN;
     Star star[MAXSTAR]; int nstar;
     Star ref[MAXSTAR]; int nref;
     Xf last; int haveLast; int matched, fwhm10;
@@ -74,8 +78,8 @@ int ls_init(int bin) {
 }
 static u16 *chr; static int chrN;
 void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; free(tone); tone = 0; }
-static int alloc_planes(int rw, int rh, int full) {        /* full: pixels in a whole raw row, margins included */
-    int w = rw / S.bin, h = rh / S.bin, n = w * h, ok = 1;
+static int alloc_planes(int rw, int rh, int full, int scale) {  /* full: pixels in a whole raw row, margins included */
+    int w = rw / scale, h = rh / scale, n = w * h, ok = 1;
     if (line && linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; if (!line) return LS_E_MEM; }
     if (S.w == w && S.h == h && S.rw == rw) return LS_OK;
     if (S.w && (S.nframes || S.darkOn || S.darkN)) return LS_E_SIZE;
@@ -85,11 +89,11 @@ static int alloc_planes(int rw, int rh, int full) {        /* full: pixels in a 
         ok = ok && S.cur[c] && S.sum[c] && acc[c]; }
     S.cnt = malloc(n * 2); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; ok = ok && S.cnt && line;
     if (!ok) { free_planes(); return LS_E_MEM; }
-    S.w = w; S.h = h; S.rw = rw; S.rh = rh; ls_reset(); return LS_OK;
+    S.w = w; S.h = h; S.rw = rw; S.rh = rh; S.scale = scale; ls_reset(); return LS_OK;
 }
 void ls_reset(void) {
     if (S.w) { for (int c = 0; c < 3; c++) memset(S.sum[c], 0, S.w * S.h * 4); memset(S.cnt, 0, S.w * S.h * 2); }
-    S.nframes = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = 0;
+    S.nframes = S.total = S.liveN = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = 0;
 }
 
 /* ---------------------------------------------------------------- ARW */
@@ -195,8 +199,9 @@ int ls_load(const char *path, int fast) {
     if (r.w > 12000 || r.h > 9000) { close(fd); return LS_E_FORMAT; }
     if (r.cw < 1000 || r.ch < 600 || r.cx < 0 || r.cy < 0 || r.cx + r.cw > r.w || r.cy + r.ch > r.h) { r.cx = r.cy = 0; r.cw = r.w; r.ch = r.h; }
     int B = S.bin, x0 = r.cx & ~1, y0 = r.cy & ~1;
-    ls_phase = "memory"; rc = alloc_planes(r.cw / B * B, r.ch / B * B, r.w); if (rc) { close(fd); return rc; }
-    ls_phase = "decode"; build_curve(&r);
+    ls_phase = "memory"; rc = alloc_planes(r.cw / B * B, r.ch / B * B, r.w, B); if (rc) { close(fd); return rc; }
+    if (S.live) { S.live = 0; S.wbR = 589; S.wbB = 410; }
+    ls_phase = "decode"; build_curve(&r); S.lastN = 1;
     if (r.wb[1] > 0 && r.wb[0] > r.wb[1] / 2 && r.wb[3] > r.wb[1] / 2) {
         S.wbR = clampi(r.wb[0] * 256 / r.wb[1], 128, 1280); S.wbB = clampi(r.wb[3] * 256 / r.wb[1], 128, 1280); }
     int chunk = 32 * stride;
@@ -257,6 +262,29 @@ int ls_load(const char *path, int fast) {
     }
     close(fd); S.hot = hot; S.nstar = 0; S.tRead = tR; S.tDecode = ls_ms() - t0 - tR;
     return LS_OK;
+}
+
+/* ---------------------------------------------------------------- live view */
+/* 8-bit sRGB -> linear, an eighth of full scale so that eight of them fit into 16 bits; tools/dev/srgb.py */
+static const u16 LINEAR8[256] = {
+#include "srgb.inc"
+};
+int ls_live_add(const u8 *p, int w, int h) {
+    if (S.liveN >= LS_LIVE_MAX) return LS_E_SIZE;
+    int skip = (w & 3) * 4; w &= ~3; ls_phase = "live";        /* whole 4x4 blocks across */
+    int rc = alloc_planes(w, h, w, 1); if (rc) return rc;
+    S.live = 1; S.wbR = S.wbB = 256; S.hot = S.tRead = S.tDecode = 0;
+    int n = w * h; u16 *r = S.cur[0], *g = S.cur[1], *b = S.cur[2];
+    if (!S.liveN++) for (int c = 0; c < 3; c++) memset(S.cur[c], 0, n * 2);
+    for (int y = 0; y < h; y++, p += skip, r += w, g += w, b += w)
+        for (int x = 0; x < w; x++, p += 4) { r[x] += LINEAR8[p[0]]; g[x] += LINEAR8[p[1]]; b[x] += LINEAR8[p[2]]; }
+    return LS_OK;
+}
+int ls_live_end(void) {
+    int N = S.liveN, n = S.w * S.h; if (!N) return LS_E_FORMAT;
+    u32 k = (8 * 65536) / N;
+    for (int c = 0; c < 3; c++) { u16 *o = S.cur[c]; for (int i = 0; i < n; i++) { u32 v = (o[i] * k + 32768) >> 16; o[i] = v + PED > 65535 ? 65535 : v + PED; } }
+    S.lastN = N; S.liveN = 0; S.nstar = 0; return LS_OK;
 }
 
 /* ---------------------------------------------------------------- background + stars */
@@ -325,7 +353,7 @@ static void find_stars(void) {
     }
     S.nstar = n; int m = 0;
     for (int i = 0; i < n && m < 30; i++) if (S.star[i].peak + S.bg[1] < 50000) {
-        float a = S.star[i].flux / (S.star[i].peak > 0 ? S.star[i].peak : 1); fw[m++] = (u16)(fsqrt_(a) * 9.4f * S.bin); }
+        float a = S.star[i].flux / (S.star[i].peak > 0 ? S.star[i].peak : 1); fw[m++] = (u16)(fsqrt_(a) * 9.4f * S.scale); }
     S.fwhm10 = m ? kth(fw, m, m / 2) : 0;
 }
 
@@ -416,21 +444,28 @@ static int blind_match(Xf *out) {
 static int need_matches(void) { int m = S.nref < S.nstar ? S.nref : S.nstar; m = m / 4; return clampi(m, 4, 12); }
 
 /* ---------------------------------------------------------------- stacking */
-int ls_stack(int clip) {
+int ls_stack(int flags) {
     if (!S.w || !S.cur[0]) return LS_E_FORMAT;
-    if (S.nframes >= MAXFRAMES) return LS_E_SIZE;
+    if (S.nframes >= MAXFRAMES) {                          /* full: what is there counts half from now on, so it can go on for ever */
+        int n = S.w * S.h; for (int i = 0; i < n; i++) { int k = S.cnt[i] >> 1;
+            for (int c = 0; c < 3; c++) S.sum[c][i] = k ? stack_px(c, i) * (u32)k : 0;
+            S.cnt[i] = k; }
+        S.nframes = MAXFRAMES / 2; }
     ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); ls_phase = "stars"; find_stars(); ls_phase = "match";
     int w = S.w, h = S.h, n = w * h;
-    if (S.nstar < 5) { S.nrej++; return LS_R_STARS; }
+    int align = !(flags & LS_NOALIGN); if (align && S.nstar < 5) { S.nrej++; return LS_R_STARS; }
     if (S.nframes == 0) {
         for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; S.haveLast = 1; S.matched = S.nstar;
         for (int c = 0; c < 3; c++) { S.refbg[c] = S.bg[c]; for (int i = 0; i < n; i++) S.sum[c][i] = S.cur[c][i]; }
         for (int i = 0; i < n; i++) S.cnt[i] = 1;
-        S.nframes = 1; return LS_OK;
+        S.nframes = 1; S.total = S.lastN; return LS_OK;
     }
+    if (align && S.nref < 5) { for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];      /* begun without stars: line up from here on */
+        S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; }
     Xf x = S.last; int need = need_matches(), m = 0; float fr = 1;
-    if (S.haveLast) { m = refine(&x, 6.f, 0); if (m >= need) { refine(&x, 2.5f, 0); m = refine(&x, 1.5f, &fr); } }
+    if (!align) { x.a = 1; x.b = x.tx = x.ty = 0; m = need; }
+    else if (S.haveLast) { m = refine(&x, 6.f, 0); if (m >= need) { refine(&x, 2.5f, 0); m = refine(&x, 1.5f, &fr); } }
     if (m < need) { m = blind_match(&x);
         if (m >= 4) { refine(&x, 3.f, 0); refine(&x, 2.f, 0); m = refine(&x, 1.5f, &fr); } }
     S.matched = m;
@@ -441,7 +476,7 @@ int ls_stack(int clip) {
     int a = (int)(x.a * 65536.f), b = (int)(x.b * 65536.f); int tx = (int)(x.tx * 65536.f), ty = (int)(x.ty * 65536.f);
     int off[3], lim0[3];
     for (int c = 0; c < 3; c++) { off[c] = S.refbg[c] - S.bg[c]; lim0[c] = (S.sigma[c] * 4) >> 4; }
-    ls_phase = "add"; int doclip = clip && S.nframes >= 3;
+    ls_phase = "add"; int doclip = (flags & LS_CLIP) && S.nframes >= 3;
     for (int y = 0; y < h; y++) {
         int sx = -b * y + tx, sy = a * y + ty, i = y * w;
         for (int X = 0; X < w; X++, i++, sx += a, sy += b) {
@@ -460,7 +495,7 @@ int ls_stack(int clip) {
             S.cnt[i]++;
         }
     }
-    S.nframes++; return LS_OK;
+    S.nframes++; S.total += S.lastN; return LS_OK;
 }
 
 /* ---------------------------------------------------------------- dark */
@@ -484,7 +519,7 @@ int ls_dark_load(const char *path, int tag) {
     int hd[4], fd = open(path, O_RD); if (fd < 0) return LS_E_OPEN;
     if (read_full(fd, hd, 16) != 16 || hd[0] != 0x3144534c || hd[1] < 64 || hd[2] < 64 || hd[1] > 2000 || hd[2] > 2000) { close(fd); return LS_E_FORMAT; }
     if (hd[3] != tag) { close(fd); return LS_E_SIZE; }
-    if (S.w ? (hd[1] != S.w || hd[2] != S.h) : alloc_planes(hd[1] * S.bin, hd[2] * S.bin, hd[1] * S.bin) != LS_OK) { close(fd); return LS_E_SIZE; }
+    if (alloc_planes(hd[1] * S.bin, hd[2] * S.bin, hd[1] * S.bin, S.bin) != LS_OK) { close(fd); return LS_E_SIZE; }
     int n = S.w * S.h * 2, rc = LS_OK;
     for (int c = 0; c < 3 && !rc; c++) { if (!S.dark[c]) S.dark[c] = malloc(n);
         if (!S.dark[c]) rc = LS_E_MEM; else if (read_full(fd, S.dark[c], n) != n) rc = LS_E_SHORT; }
@@ -500,9 +535,9 @@ static int rot_mdeg(float a, float b) {              /* atan2 in 1/1000 degree, 
     return (int)(b < 0 ? -r : r);
 }
 void ls_info(int *o) {
-    memset(o, 0, I_COUNT * 4); o[I_FRAMES] = S.nframes; o[I_REJECTED] = S.nrej; o[I_STARS] = S.nstar; o[I_MATCHED] = S.matched; o[I_FWHM10] = S.fwhm10;
+    memset(o, 0, I_COUNT * 4); o[I_FRAMES] = S.total; o[I_REJECTED] = S.nrej; o[I_STARS] = S.nstar; o[I_MATCHED] = S.matched; o[I_FWHM10] = S.fwhm10;
     if (S.haveLast) { float cx = S.w * .5f, cy = S.h * .5f;
-        o[I_DX10] = (int)((S.last.a * cx - S.last.b * cy + S.last.tx - cx) * 10 * S.bin); o[I_DY10] = (int)((S.last.b * cx + S.last.a * cy + S.last.ty - cy) * 10 * S.bin);
+        o[I_DX10] = (int)((S.last.a * cx - S.last.b * cy + S.last.tx - cx) * 10 * S.scale); o[I_DY10] = (int)((S.last.b * cx + S.last.a * cy + S.last.ty - cy) * 10 * S.scale);
         o[I_ROTMDEG] = rot_mdeg(S.last.a, S.last.b); }
     o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot; o[I_TREAD] = S.tRead; o[I_TDECODE] = S.tDecode; o[I_RAWW] = S.rw; o[I_RAWH] = S.rh;
 }
@@ -510,9 +545,9 @@ void ls_test_transform(int *o) { o[0] = (int)(S.last.a * 65536); o[1] = (int)(S.
 
 /* ---------------------------------------------------------------- render */
 /* camera RGB (white balanced) -> linear sRGB, Q10; see tools/dev/matrix.py */
-static const int CM[3][3] = {
+static const int CAMERA[3][3] = {
 #include "matrix.inc"
-};
+}, SRGB[3][3] = { { 1024, 0, 0 }, { 0, 1024, 0 }, { 0, 0, 1024 } };        /* live view is sRGB already */
 static float mtf(float m, float x) { if (x <= 0) return 0; if (x >= 1) return 1; return (m - 1) * x / ((2 * m - 1) * x - m); }
 
 static int build_lut(int sigma16, int stretch, int black) {
@@ -589,6 +624,7 @@ int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     static const u8 bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
     static u16 xs[MAXW], lxs[MAXW], rows[3][4][MAXW]; static u8 cellOf[MAXW], fracOf[MAXW]; static int chroma[MAXW / 4][3];
     int w = S.w, h = S.h, stack = source == 0; if (!w || !dst || dw > MAXW || (stack && !S.nframes)) return LS_E_FORMAT;
+    const int (*CM)[3] = S.live ? SRGB : CAMERA;
     ls_phase = "render"; int bg[3], sg[3]; measure_bg(stack, bg, sg, 5);
     int sh = build_lut(sg[1], p[P_STRETCH], p[P_BLACK]);
     int gain[3] = { S.wbR * clampi(p[P_RGAIN], 20, 300) / 100, 256, S.wbB * clampi(p[P_BGAIN], 20, 300) / 100 };
@@ -695,8 +731,8 @@ int ls_save_fits(const char *path, int ms, int iso) {
     card(blk, k++, "SIMPLE", "T"); card(blk, k++, "BITPIX", "16"); card(blk, k++, "NAXIS", "3");
     card(blk, k++, "NAXIS1", num(b, S.w)); card(blk, k++, "NAXIS2", num(b, S.h)); card(blk, k++, "NAXIS3", "3");
     card(blk, k++, "BZERO", "32768"); card(blk, k++, "BSCALE", "1"); card(blk, k++, "PEDESTAL", num(b, PED));
-    card(blk, k++, "STACKCNT", num(b, S.nframes)); card(blk, k++, "EXPMS", num(b, ms)); card(blk, k++, "ISOSPEED", num(b, iso));
-    card(blk, k++, "XBINNING", num(b, S.bin)); card(blk, k++, "ROWORDER", "'TOP-DOWN'"); card(blk, k++, "INSTRUME", "'ILCE-7S '"); card(blk, k++, "CREATOR", "'AlphaLiveStack'");
+    card(blk, k++, "STACKCNT", num(b, S.total)); card(blk, k++, "EXPMS", num(b, ms)); card(blk, k++, "ISOSPEED", num(b, iso));
+    card(blk, k++, "XBINNING", num(b, S.scale)); card(blk, k++, "ROWORDER", "'TOP-DOWN'"); card(blk, k++, "INSTRUME", "'ILCE-7S '"); card(blk, k++, "CREATOR", "'AlphaLiveStack'");
     card(blk, k++, "END", 0);
     rc = write_full(fd, blk, 2880); long total = 0;
     for (int c = 0; c < 3 && rc > 0; c++) for (int y = 0; y < S.h && rc > 0; y++) {

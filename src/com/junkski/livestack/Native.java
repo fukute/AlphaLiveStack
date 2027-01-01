@@ -22,7 +22,13 @@ final class Native {
     static native void free();
     static native void reset();
     static native int load(String path, int fast);
-    static native int stack(int clip);
+    static final int CLIP = 1, NOALIGN = 2, LIVE_MAX = 8;
+
+    /** CLIP, NOALIGN */
+    static native int stack(int flags);
+    /** a live-view picture, 8 bits RGBA: up to LIVE_MAX of them are averaged into the current frame by liveEnd() */
+    static native int liveAdd(ByteBuffer rgba, int w, int h);
+    static native int liveEnd();
     static native int darkBegin();
     static native int darkAdd();
     static native int darkEnd();

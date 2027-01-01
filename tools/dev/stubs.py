@@ -3,7 +3,7 @@
 signatures (their assembler is not packaged by Debian). Nothing generated here goes into the APK."""
 import sys, os, re, glob
 src,dst=sys.argv[1:3]
-WANT=['com/sony/scalar/hardware/CameraEx','com/sony/scalar/sysutil/ScalarInput','com/sony/scalar/sysutil/KeyStatus','com/sony/scalar/sysutil/didep/Gpelibrary']
+WANT=['com/sony/scalar/hardware/CameraEx','com/sony/scalar/hardware/CameraSequence','com/sony/scalar/hardware/DeviceMemory','com/sony/scalar/hardware/DeviceBuffer','com/sony/scalar/hardware/avio/DisplayManager','com/sony/scalar/sysutil/ScalarInput','com/sony/scalar/sysutil/KeyStatus','com/sony/scalar/sysutil/didep/Gpelibrary']
 C={}
 for w in WANT:
     for f in glob.glob(src+'/'+w+'.j')+glob.glob(src+'/'+glob.escape(w)+'$*.j'):
@@ -24,9 +24,9 @@ def emit(n,top):
         st,fi,name,d,v=m.groups()
         try: tt=ty(d)
         except KeyError: continue
-        if fi and v is None: v='null' if d[0] in 'L[' else '0'
+        if fi and v is None: v='null' if d[0] in 'L[' else 'false' if d=='Z' else '0'
         if v is not None and d=='I': v=str(int(v)) if re.fullmatch(r'-?\d+',v.strip()) else '0'
-        if v is not None and d not in('I','Ljava/lang/String;') : v='null' if d[0] in 'L[' else '0'
+        if v is not None and d not in('I','Ljava/lang/String;') : v='null' if d[0] in 'L[' else 'false' if d=='Z' else '0'
         body.append('public %s%s%s %s%s;'%('static ' if st else '','final ' if fi else '',tt,name,' = '+v if v is not None else ''))
     for m in re.finditer(r'^\.method public ((?:\w+ )*)(\w+|<init>)\((.*?)\)(\S+)$',t,re.M):
         mod,name,a,r=m.groups()
@@ -37,7 +37,8 @@ def emit(n,top):
         elif iface: body.append('%s %s(%s);'%(ret,name,al))
         else: body.append('public %s %s %s(%s) { throw new RuntimeException(); }'%(mod.replace('abstract',''),ret,name,al))
     kids=[k for k in C if k.startswith(n+'$') and '$' not in k[len(n)+1:]]
-    return 'public %s%s %s {\n%s\n%s}\n'%('' if top else 'static ','interface' if iface else 'class',n.split('/')[-1].split('$')[-1],'\n'.join(dict.fromkeys(body)),''.join(emit(k,False) for k in kids))
+    up=re.search(r'^\.super (\S+)',t,re.M); up=' extends '+up.group(1).replace('/','.').replace('$','.') if up and up.group(1) in C else ''
+    return 'public %s%s %s%s {\n%s\n%s}\n'%('' if top else 'static ','interface' if iface else 'class',n.split('/')[-1].split('$')[-1],up,'\n'.join(dict.fromkeys(body)),''.join(emit(k,False) for k in kids))
 for w in WANT:
     if w not in C: continue
     p=os.path.join(dst,w+'.java'); os.makedirs(os.path.dirname(p),exist_ok=True)

@@ -9,7 +9,7 @@ JNIEXPORT void JNICALL F(crashFile)(JNIEnv *e, jclass c, jstring s) { const char
 JNIEXPORT void JNICALL F(free)(JNIEnv *e, jclass c) { ls_free(); }
 JNIEXPORT void JNICALL F(reset)(JNIEnv *e, jclass c) { ls_reset(); }
 JNIEXPORT jint JNICALL F(load)(JNIEnv *e, jclass c, jstring s, jint fast) { PATH(s) = ls_load(p, fast); DONE(s); }
-JNIEXPORT jint JNICALL F(stack)(JNIEnv *e, jclass c, jint clip) { int r = ls_stack(clip); ls_phase = "idle"; return r; }
+JNIEXPORT jint JNICALL F(stack)(JNIEnv *e, jclass c, jint flags) { int r = ls_stack(flags); ls_phase = "idle"; return r; }
 JNIEXPORT jint JNICALL F(darkBegin)(JNIEnv *e, jclass c) { return ls_dark_begin(); }
 JNIEXPORT jint JNICALL F(darkAdd)(JNIEnv *e, jclass c) { return ls_dark_add(); }
 JNIEXPORT jint JNICALL F(darkEnd)(JNIEnv *e, jclass c) { return ls_dark_end(); }
@@ -23,3 +23,7 @@ JNIEXPORT jint JNICALL F(render)(JNIEnv *e, jclass c, jobject buf, jint w, jint 
     void *d = (*e)->GetDirectBufferAddress(e, buf); jint v[P_COUNT];
     if (!d || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 2 || (*e)->GetArrayLength(e, pa) < P_COUNT) return LS_E_MEM;
     (*e)->GetIntArrayRegion(e, pa, 0, P_COUNT, v); int r = ls_render(d, w, h, (const int *)v, source); ls_phase = "idle"; return r; }
+JNIEXPORT jint JNICALL F(liveAdd)(JNIEnv *e, jclass c, jobject buf, jint w, jint h) { void *d = (*e)->GetDirectBufferAddress(e, buf);
+    if (!d || w < 64 || h < 64 || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 4) return LS_E_MEM;
+    int r = ls_live_add(d, w, h); ls_phase = "idle"; return r; }
+JNIEXPORT jint JNICALL F(liveEnd)(JNIEnv *e, jclass c) { return ls_live_end(); }

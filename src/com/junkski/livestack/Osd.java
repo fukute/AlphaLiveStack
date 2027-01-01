@@ -1,6 +1,7 @@
 package com.junkski.livestack;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -10,12 +11,18 @@ import android.view.View;
 
 /** The stacked picture and everything written over it. Drawn by hand on the 640x480 the camera gives apps. */
 final class Osd extends View {
-    static final class Row { final String name, value; Row(String n, String v) { name = n; value = v; } }
+    static final class Row { final int id; final String name, value; Row(int i, String n, String v) { id = i; name = n; value = v; } }
 
     private final Engine engine;
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(), picture = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final Rect dst = new Rect();
+    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(), picture = new Paint(Paint.FILTER_BITMAP_FLAG),
+            photoPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+    private final Rect dst = new Rect(), src = new Rect();
     boolean showPicture, showText = true, night;
+    float aspect = 4 / 3f;             // of the screen all this is stretched over
+    int imageW, imageH;                // of the stack
+    boolean browsing;                  // a saved picture in place of the stack:
+    Bitmap photo;
+    int zoom, panX = 512, panY = 512;
     String top = "", bottom = "", centre = "", hint = "", message = "";
     int quality;                       // 0 neutral, 1 good, 2 rejected
     float progress = -1;               // of the exposure under way
@@ -39,6 +46,15 @@ final class Osd extends View {
         c.drawText(s, x, y, text);
     }
 
+    /** part of a picture, as large as fits, in its true shape on a screen of any shape */
+    private void place(Canvas c, Bitmap b, int sx, int sy, int sw, int sh, int w, int h, Paint p) {
+        float shape = (float) sw / sh;
+        int dw = shape >= aspect ? w : Math.round(w * shape / aspect), dh = shape >= aspect ? Math.round(h * aspect / shape) : h;
+        src.set(sx, sy, sx + sw, sy + sh);
+        dst.set((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
+        c.drawBitmap(b, src, dst, p);
+    }
+
     /** the size at which a line fits into a width: long lines shrink instead of running off the screen */
     private float fit(String s, float size, float width) {
         text.setTextSize(size);
@@ -49,10 +65,23 @@ final class Osd extends View {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w == 0) return;
-        if (showPicture) {
-            dst.set(0, 0, w, h);
+        if (browsing) {
             c.drawColor(Color.BLACK);
-            synchronized (engine.bitmap) { c.drawBitmap(engine.bitmap, null, dst, picture); }
+            if (photo != null) {
+                int pw = photo.getWidth(), ph = photo.getHeight(), sw = pw, sh = ph;
+                if (zoom > 0) { sw = Math.min(pw, 640 / zoom); sh = Math.min(ph, Math.round(640 / zoom / aspect)); }
+                int x = Math.max(0, Math.min(pw - sw, pw * panX / 1024 - sw / 2)), y = Math.max(0, Math.min(ph - sh, ph * panY / 1024 - sh / 2));
+                place(c, photo, x, y, sw, sh, w, h, photoPaint);
+            }
+        } else if (showPicture) {
+            c.drawColor(Color.BLACK);
+            synchronized (engine.bitmap) {
+                if (Math.abs(aspect - 4 / 3f) < .01f) { dst.set(0, 0, w, h); c.drawBitmap(engine.bitmap, null, dst, picture); }        // pixel for pixel
+                else {                                         // a television: without the engine's own bars above and below
+                    int sh = zoom > 0 || imageW <= 0 ? Engine.H : Math.min(Engine.H, Engine.W * imageH / imageW);
+                    place(c, engine.bitmap, 0, (Engine.H - sh) / 2, Engine.W, sh, w, h, picture);
+                }
+            }
         }
         c.save();
         c.scale(w / 640f, h / 480f);

@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The camera: every call into Sony's classes is in here. What a body lacks is logged and skipped, one setting at a
+ * The camera's settings and shots (its live-view pictures are in Live, its screens in Screen). What a body lacks is logged and skipped, one setting at a
  * time, so that a single unsupported parameter does not take the others down with it.
  */
 final class Cam {
@@ -30,7 +30,7 @@ final class Cam {
     private CameraEx ex;
     private Camera camera;
     private final Events events;
-    private String oldFormat, oldFocus, oldScene, oldDrive, oldArea;
+    private String oldFormat, oldFocus, oldScene, oldDrive, oldArea, oldSlow;
     private boolean oldSilent, oldLenr, haveSilent, haveLenr, haveRawJpeg = true, rawOnly;
     private int refusals;
     private int oldReview = -1;
@@ -70,9 +70,10 @@ final class Cam {
             try { haveLenr = m.isSupportedLongExposureNR(); oldLenr = haveLenr && m.getLongExposureNR(); } catch (Throwable t) { haveLenr = false; }
             try { haveSilent = m.isSupportedSilentShutterMode(); oldSilent = haveSilent && m.isSilentShutterMode(); } catch (Throwable t) { haveSilent = false; }
             try { if (m.isApscModeSupported()) oldArea = m.getApscMode(); } catch (Throwable t) { Card.log("camera: aps-c? " + t); }
+            try { if (m.isSupportedSlowShutterLiveviewMode()) oldSlow = m.getSlowShutterLiveviewMode(); } catch (Throwable t) { Card.log("camera: slow live view? " + t); }
             try { for (Object o : m.getSupportedISOSensitivities()) if ((Integer) o > 0) isos.add((Integer) o); } catch (Throwable t) { Card.log("camera: isos? " + t); }
             try { for (Object o : m.getSupportedPreviewMagnification()) if ((Integer) o > 0) mags.add((Integer) o); } catch (Throwable t) { Card.log("camera: mags? " + t); }
-            Card.log("camera: focus " + oldFocus + " scene " + oldScene + " aps-c " + oldArea + " format " + oldFormat + " drive " + oldDrive
+            Card.log("camera: focus " + oldFocus + " scene " + oldScene + " aps-c " + oldArea + " slow live view " + oldSlow + " format " + oldFormat + " drive " + oldDrive
                     + " lenr " + haveLenr + "/" + oldLenr + " silent " + haveSilent + "/" + oldSilent + " isos " + isos + " mags " + mags);
             try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); haveRawJpeg = m.getSupportedPictureStorageFormats().contains(RAW_JPEG); } catch (Throwable t) { /* log only */ }
         } catch (Throwable t) { Card.log("camera: read settings: " + t); }
@@ -128,6 +129,17 @@ final class Cam {
         final String v = which == 1 ? CameraEx.ParametersModifier.APSC_MODE_OFF : which == 2 ? CameraEx.ParametersModifier.APSC_MODE_ON : oldArea;
         set("aps-c", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setApscMode(v); } });
     }
+
+    /** live view exposed as long as the shutter speed says, instead of brightened short exposures */
+    void setSlowLive(final boolean on) {
+        if (oldSlow != null) set("slow live view", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) {
+            m.setSlowShutterLiveviewMode(on ? CameraEx.ParametersModifier.SLOW_SHUTTER_LIVEVIEW_MODE_ON : CameraEx.ParametersModifier.SLOW_SHUTTER_LIVEVIEW_MODE_OFF); } });
+    }
+
+    boolean hasSlowLive() { return oldSlow != null; }
+
+    /** for Live */
+    CameraEx ex() { return ex; }
 
     boolean hasAreas() { return oldArea != null; }
 
@@ -235,6 +247,7 @@ final class Cam {
         if (haveLenr) set("lenr back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(oldLenr); } });
         setSilent(oldSilent);
         setArea(0);
+        if (oldSlow != null) set("slow live view back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSlowShutterLiveviewMode(oldSlow); } });
         try { if (review != null && oldReview >= 0) review.setPictureReviewTime(oldReview); ex.setAutoPictureReviewControl(null); } catch (Throwable t) { Card.log("camera: review back: " + t); }
         try { camera.stopPreview(); } catch (Throwable t) { /* already stopped */ }
         try { ex.release(); } catch (Throwable t) { Card.log("camera: release: " + t); }

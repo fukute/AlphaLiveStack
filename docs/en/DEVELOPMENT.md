@@ -51,7 +51,7 @@ No Java needs changing.
 
 ## Processing
 
-1. The app takes a shot and waits for its ARW on the card (apps cannot get the live view's pixels)
+1. The app takes a shot and waits for its ARW on the card (it does not use any way of being handed RAW data directly)
 2. cRAW to 14 bits → isolated hot pixels out → 4×4 binning to RGB 1060×708 → dark subtraction
 3. Background and noise are measured in cells of 64 pixels; up to 80 stars are found, trails left out
 4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
@@ -61,10 +61,21 @@ No Java needs changing.
 
 It uses about 20 MB of memory, and falls back to 8×8 binning when there is less.
 
+Live stack view has these in place of steps 1 and 2; the rest is the same, without the colour matrix, as the pictures are sRGB already:
+
+1. JPEGs come from the preview of `CameraSequence` (`Live.java`). The same picture is returned again and again, so a CRC picks out new ones
+2. Android decodes them, sRGB is turned into linear light (`jni/srgb.inc`), and about 0.9 s of them, eight at most, are averaged into one frame
+3. After 4096 additions, what is there counts half and stacking goes on
+
+Bodies may differ in the preview settings they take, so three sets are tried in turn. The values come from
+[SonyEyeFocus](https://github.com/muzsielod/SonyEyeFocus), used on the α7, and
+[sony-pmca-webcontrol](https://github.com/hhb/sony-pmca-webcontrol). A set during which the camera restarted is not used again. No
+shots are taken while the live view is being read. The first picture is kept as `LIVESTK/LIVEVIEW.JPG`.
+
 ## Tests
 
 ```bash
-python3 -m pip install numpy rawpy
+python3 -m pip install numpy rawpy pillow
 tests/run.sh     # the engine
 tests/app.sh     # the whole app on a simulated camera
 ```
@@ -73,8 +84,10 @@ tests/app.sh     # the whole app on a simulated camera
   rejection are compared with the truth, decoding with LibRaw. On Linux with `qemu-user` and `gcc-arm-linux-gnueabi`, the very
   library of the APK is run too
 * `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
+* `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
+  nebula's brightness are compared with the truth (run by `run.sh`)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
-  saving and putting settings back. Screens are written to `out/screen_*.png`
+  saving, the three modes, HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
 
 GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
 
@@ -96,5 +109,6 @@ GitHub Actions does all of this, from setting up to testing, on Linux, an Apple 
   saved. **Which of these matters has not been established.** On the start after a restart during a shot, silent shooting and RAW
   alone are turned off
 
-Not known yet: accuracy under the stars, time and memory with the full-frame area, long exposures, the high colour depth display, HDMI
-output, heat and battery life in continuous shooting.
+Not known yet: **whether the α7S hands out its live view, how large and how often, and what the slow-shutter live view does** (new in
+0.6; see the `live` lines of `LOG.TXT`), the screen with HDMI connected (`screen` lines), accuracy under the stars, time and memory with the full-frame area, long exposures, the high colour depth display,
+heat and battery life in continuous shooting.

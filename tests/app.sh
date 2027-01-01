@@ -3,6 +3,7 @@
 set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh; need_jdk
 PY=${PYTHON:-python3}; rm -rf out/fake out/fakecls out/card out/host; mkdir -p out/fakecls out/card out/host
 [ -f out/sim/truth.npy ] || "$PY" tests/make_arw.py out/sim 16
+[ -f out/sim/livejpg/039.JPG ] || "$PY" tests/live_view.py make out/sim/livejpg 40
 "$PY" tests/fake/gen.py out/fake; mkdir -p out/fake/com/sony/scalar/sysutil; cp stubs/com/sony/scalar/sysutil/*.java out/fake/com/sony/scalar/sysutil/
 JM=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -n 1)"); EXT=so; [ "$OS" = Darwin ] && EXT=dylib
 ${CC:-cc} -O2 -shared -fPIC -w -I"$JAVA_HOME/include" -I"$JM" jni/core.c jni/jni.c jni/crash.c -o out/host/liblivestack.$EXT

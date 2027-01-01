@@ -98,5 +98,14 @@ final class Card {
         return new File(d, String.format(Locale.US, "ST%04d", top % 9999 + 1));
     }
 
+    /** the JPEGs of the saved stacks, oldest first */
+    static List<File> results() {
+        List<File> out = new ArrayList<File>();
+        String[] names = dir().list();
+        if (names != null) for (String n : names) if (n.length() == 10 && n.toUpperCase(Locale.US).matches("ST[0-9]{4}\\.JPG")) out.add(new File(dir(), n));
+        Collections.sort(out);
+        return out;
+    }
+
     static File dark(int tag) { return new File(dir(), String.format(Locale.US, "DK%06X.DAT", tag & 0xffffff)); }
 }

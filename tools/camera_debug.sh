@@ -23,7 +23,7 @@ case ${1:-} in
     FOUND=
     for v in ${CAMERA_VOLUMES:-/Volumes/* /media/"${USER:-}"/* /run/media/"${USER:-}"/*}; do if [ -d "$v/LIVESTK" ]; then FOUND=$v; fi; done
     [ -n "$FOUND" ] || die "no card with a LIVESTK folder is mounted. Put the card in a reader, or set the camera to USB Connection: Mass Storage and connect it"
-    mkdir -p "$D"; cp "$FOUND"/LIVESTK/*.TXT "$D"/; echo "card: $FOUND"
+    mkdir -p "$D"; cp "$FOUND"/LIVESTK/*.TXT "$D"/; cp "$FOUND"/LIVESTK/LIVEVIEW.JPG "$D"/ 2>/dev/null || true; echo "card: $FOUND"
     if [ "$1" = sample ]; then
       for f in "$(ls "$FOUND"/DCIM/*/*.ARW 2>/dev/null | tail -n 1)" "$(ls "$FOUND"/LIVESTK/*.FIT 2>/dev/null | tail -n 1)" "$(ls "$FOUND"/LIVESTK/*.JPG 2>/dev/null | tail -n 1)"; do
         if [ -n "$f" ]; then cp "$f" "$D"/; echo "copied $(basename "$f")"; fi; done
