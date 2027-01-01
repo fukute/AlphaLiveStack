@@ -40,7 +40,7 @@ case ${1:-} in
     trap 'true' INT
     "$ADB" -s "$S" logcat -v threadtime | tee "$D/LOGCAT-LIVE.TXT" | grep --line-buffered -iE 'livestack|junkski|AndroidRuntime|DEBUG|ActivityManager|lowmem|FATAL|signal|CameraEx' || true
     trap - INT
-    for f in LOG CRASH LOGCAT DMESG; do "$ADB" -s "$S" pull /mnt/sdcard/LIVESTK/$f.TXT "$D/" >/dev/null 2>&1 || true; done
+    for f in LOG CRASH LOGCAT DMESG CLOSED1 CLOSED2; do "$ADB" -s "$S" pull /mnt/sdcard/LIVESTK/$f.TXT "$D/" >/dev/null 2>&1 || true; done
     "$ADB" -s "$S" shell dmesg > "$D/DMESG-LIVE.TXT" 2>&1 || true
     finish ;;
   *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;

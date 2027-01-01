@@ -14,6 +14,7 @@ import java.io.StringWriter;
 /**
  * Finding out on the next start why the app went away: Java exceptions go to LOG.TXT, native crashes to CRASH.TXT
  * (jni/crash.c), and what Android itself said about it is copied from its log buffer to LOGCAT.TXT.
+ * When the camera closes the app in the middle of a shot, the same goes to CLOSED1.TXT and CLOSED2.TXT there and then.
  */
 final class Diag {
     private Diag() {}
@@ -65,11 +66,22 @@ final class Diag {
     }
 
     /** the app is being closed in the middle of a shot, and not by its user: what does the camera say about it? */
-    static void interrupted() {
+    static void interrupted(final String when) {
         new Thread("report") { public void run() {
-            save(new File(Card.dir(), "LOGCAT.TXT"), "logcat", "-d", "-v", "threadtime");
-            Card.logNow("closed while shooting: see LOGCAT.TXT");
+            Card.logNow("closed while shooting, " + when + ": see CLOSED1.TXT");
+            closing("CLOSED1.TXT");                            // at once, as the camera may be about to restart
+            try { Thread.sleep(3000); } catch (InterruptedException e) { return; }
+            closing("CLOSED2.TXT");                            // and what came after
+            Card.logNow("closed while shooting: CLOSED2.TXT written");
         } }.start();
+    }
+
+    /** in files of their own, which the next start does not write over */
+    private static void closing(String name) {
+        File f = new File(Card.dir(), name);
+        save(f, false, "logcat", "-d", "-v", "threadtime");
+        save(f, true, "logcat", "-d", "-b", "events", "-v", "threadtime");
+        save(f, true, "dmesg");
     }
 
     /** off the UI thread: some of these take a while */
@@ -120,12 +132,15 @@ final class Diag {
         finally { if (r != null) try { r.close(); } catch (Exception e) { /* read only */ } }
     }
 
-    private static void save(File to, String... command) {
+    private static void save(File to, String... command) { save(to, false, command); }
+
+    private static void save(File to, boolean append, String... command) {
         FileOutputStream o = null;
         try {
             Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
             InputStream in = p.getInputStream();
-            o = new FileOutputStream(to);
+            o = new FileOutputStream(to, append);
+            if (append) o.write("\r\n======== ".concat(command[0]).concat("\r\n").getBytes());
             byte[] b = new byte[16384];
             int n, total = 0;
             while ((n = in.read(b)) > 0 && total < 2 << 20) { o.write(b, 0, n); total += n; }

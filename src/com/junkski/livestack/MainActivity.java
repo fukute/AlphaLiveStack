@@ -76,7 +76,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         Card.uiThread();
         Diag.catchExceptions();
         boolean bad = Diag.endedBadly(), shot = bad && Diag.diedShooting();
-        Card.log("---- AlphaLiveStack 0.9, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
+        Card.log("---- AlphaLiveStack 0.9.1, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
         Card.updateFree();
         int way = bad ? Diag.diedLive() : -1;
         Diag.report(bad);
@@ -153,6 +153,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         super.onPause();
         resumed = false;
         boolean cut = shooting && !isFinishing();
+        String when = (exposing ? "exposing for " : between ? "not stored yet, after " : "between shots, after ") + (SystemClock.uptimeMillis() - shotAt) + " ms, battery " + level + "%";
         stopShooting();
         setThrough(false);
         endFocus();
@@ -171,7 +172,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         for (int i = 0; i < VIEW_KEYS.length; i++) if (VIEW_KEYS[i] != null) e.putInt(VIEW_KEYS[i], view[i]);
         e.putBoolean("clip", clip).putBoolean("ownnetwork", ownNetwork).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putBoolean("keep", keep).putInt("histogram", osd.channel).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
                 .putInt("interval", interval).putInt("replay", replay).putInt("area", area).putString("language", Text.chosen()).putBoolean("light", light).putBoolean("rawonly", rawOnly).commit();
-        if (cut) Diag.interrupted();
+        if (cut) Diag.interrupted(when);
         Card.logNow(Diag.CLOSED);
     }
 

@@ -139,6 +139,11 @@ written to `LOG.TXT`.
   work off than to shoot, the making of the browser's picture was put back to the end of the queue with every new frame and never had its
   turn; that is the likely cause (the simulated camera shows the same, the real one's log has not been seen). 0.9 makes it between two
   frames; `busyWeb` in `tests/app.sh` checks it. The page also gives up a download that is stuck after 20 seconds
+* **Open**: once with 0.6 and once with 0.7 the app was closed through `onPause` 1.1 s after the shutter of the first shot, before the camera
+  reported it as stored, and the camera had restarted by the next run. Its user had not switched it off; the photo was there. Both times the
+  camera had been up for long (95 minutes, 3.7 hours); it has not happened right after a restart. When closed in the middle of a shot, 0.9.1
+  writes logcat (events too) and dmesg to `CLOSED1.TXT` at once and to `CLOSED2.TXT` 3 s later, and the time since the shutter and the
+  battery level to `LOG.TXT`
 
 Not known yet: what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,

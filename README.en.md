@@ -65,6 +65,10 @@ For Linux, or to set things up by hand, see the [developer notes](docs/en/DEVELO
 3. Install: `tools/install_camera.sh` (macOS needs administrator rights to open the USB device, so both commands ask for your Mac's password)
 4. On the camera: MENU → Application → Application List → **Live Stack**
 
+"The USB connection broke off" and "Input/Output Error" mean just that. The script tries up to three times by itself. If that does not
+help, unplug the cable, switch the camera off and on, connect it as MTP and run the script again; try another cable or port, without a
+hub. While the script runs it keeps macOS's photo import (`ptpcamerad`) from taking the camera; afterwards that works as before.
+
 This runs [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE), downloaded into `out/pmca`. The firmware is not modified. Remove
 the app with the camera's Application Management.
 

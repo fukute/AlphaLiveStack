@@ -64,6 +64,10 @@ Linux や、手で用意する方法は[開発者向けメモ](docs/DEVELOPMENT.
 3. `tools/install_camera.sh` で入ります（macOS では USB を開くために管理者権限が要るので、`info` でもここでも Mac のパスワードを聞かれます）
 4. カメラの MENU → アプリケーション → アプリケーション一覧 → **Live Stack**
 
+「The USB connection broke off」「Input/Output Error」と出るときは、USB の通信が途中で切れています。スクリプトは 3 回まで自動でやり直します。
+それでもだめなら、ケーブルを抜き、カメラの電源を入れ直し、「MTP」でつないでからもう一度実行します。USB ハブを通さず、別のケーブルや端子も
+試してください。スクリプトの実行中は、カメラを横取りする macOS の写真取り込み（`ptpcamerad`）を止めています。終われば元に戻ります。
+
 中では [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) を使っています（`out/pmca` に取得します）。
 ファームウェアは書き換えません。消すときはカメラの「アプリ管理」から削除します。
 
