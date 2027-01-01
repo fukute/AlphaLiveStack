@@ -19,7 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Screens, keys and the shooting loop. */
-public class MainActivity extends Activity implements SurfaceHolder.Callback, Cam.Events, Engine.Listener, Screen.Listener, Pictures.Listener {
+public class MainActivity extends Activity implements SurfaceHolder.Callback, Cam.Events, Engine.Listener, Screen.Listener, Pictures.Listener, Wifi.Listener, Web.Source {
     /** what is on the screen: the live view to aim and focus, a stack, darks being taken, saved pictures */
     private static final int LIVE = 0, STACK = 1, DARK = 2, BROWSE = 3;
     /** what the shutter button starts: a stack of shots, of RAWs already on the card, of the live view itself */
@@ -28,10 +28,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private static final int MAX_PENDING = 3, MIN_FREE_MB = 100;
 
     // menu rows; the first line is the main page
-    static final int M_MODE = 0, M_START = 1, M_END = 2, M_SHOOT = 3, M_REPLAY = 4, M_PICTURE = 5, M_LEVELS = 6, M_SAVE = 7, M_BROWSE = 8, M_SETUP = 9, M_EXIT = 10,
+    static final int M_MODE = 0, M_START = 1, M_END = 2, M_SHOOT = 3, M_REPLAY = 4, M_PICTURE = 5, M_LEVELS = 6, M_SAVE = 7, M_BROWSE = 8, M_SETUP = 9, M_EXIT = 10, M_WIFI = 11,
             M_SHUTTER = 20, M_ISO = 21, M_APERTURE = 22, M_INTERVAL = 23, M_AREA = 24, M_FORMAT = 25, M_SILENT = 26, M_WIDTH = 27, M_SLOW = 28, M_DARK = 29,
             M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_LIGHT = 50,
-            M_NIGHT = 60, M_DEPTH = 61, M_SCREEN = 62, M_LANGUAGE = 63;
+            M_NIGHT = 60, M_DEPTH = 61, M_SCREEN = 62, M_LANGUAGE = 63,
+            M_WEB = 80, M_NET = 81, M_GUIDE = 82;
     /** the page that is open: the row that leads to it, or -1 for the main one */
     private int page = -1;
 
@@ -43,6 +44,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SharedPreferences prefs;
     private Screen screen;
     private Pictures pictures;
+    private Wifi wifi;
+    private Web web;
+    private boolean ownNetwork = true, guide;                // guide: how to connect is on the screen
+    private volatile String webTitle = "", webStatus = "";
     private int state = LIVE, before, mode = SHOTS;      // before: the state to go back to from the saved pictures
     private boolean surface, menuOpen, resumed;
 
@@ -68,7 +73,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         Card.uiThread();
         Diag.catchExceptions();
         boolean bad = Diag.endedBadly(), shot = bad && Diag.diedShooting();
-        Card.log("---- AlphaLiveStack 0.7, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
+        Card.log("---- AlphaLiveStack 0.8, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
         Card.updateFree();
         int way = bad ? Diag.diedLive() : -1;
         Diag.report(bad);
@@ -105,6 +110,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         engine.setOptions(fast, clip, align);
         engine.render(view);
         pictures = new Pictures(this);
+        wifi = new Wifi(this, this);
+        ownNetwork = prefs.getBoolean("ownnetwork", true);
         FrameLayout f = new FrameLayout(this);
         SurfaceView s = new SurfaceView(this);
         holder = s.getHolder();
@@ -140,7 +147,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        boolean cut = shooting && !isFinishing();
         stopShooting();
+        wifiOff();
         if (state == BROWSE) closePictures();
         if (state == DARK) state = LIVE;
         engine.awaitLiveClosed();
@@ -153,8 +162,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         powerOff(true);
         SharedPreferences.Editor e = prefs.edit();
         for (int i = 0; i < VIEW_KEYS.length; i++) if (VIEW_KEYS[i] != null) e.putInt(VIEW_KEYS[i], view[i]);
-        e.putBoolean("clip", clip).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
+        e.putBoolean("clip", clip).putBoolean("ownnetwork", ownNetwork).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
                 .putInt("interval", interval).putInt("replay", replay).putInt("area", area).putString("language", Text.chosen()).putBoolean("light", light).putBoolean("rawonly", rawOnly).commit();
+        if (cut) Diag.interrupted();
         Card.logNow(Diag.CLOSED);
     }
 
@@ -524,8 +534,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             // what the keys do now, unless there is a zoom to tell about
             osd.hint = !through && view[Native.P_ZOOM] == 0 ? Text.get(busy() ? "stack.hint.busy" : mode == STORAGE ? "stack.hint.done" : "stack.hint.idle") : (mode != VIEW && info[Native.I_RAWW] > 0 && info[Native.I_RAWW] < 3400 ? "APS-C  " : "") + (through ? Text.get("zoom.live") : view[Native.P_ZOOM] == 0 ? "" : Text.get("zoom." + view[Native.P_ZOOM]));
         }
+        webTitle = osd.top;
+        webStatus = osd.bottom.equals(battery) ? osd.centre : osd.bottom;
+        if (web != null) osd.top += "  Wi-Fi";
+        drawGuide();
         osd.menu = menuOpen ? menuRows() : null;
-        osd.menuTitle = page == M_SHOOT ? Text.get("menu.shoot") : page == M_PICTURE ? Text.get("menu.picture") : page == M_SETUP ? Text.get("menu.setup") : "";
+        osd.menuTitle = page == M_SHOOT ? Text.get("menu.shoot") : page == M_PICTURE ? Text.get("menu.picture") : page == M_SETUP ? Text.get("menu.setup") : page == M_WIFI ? Text.get("menu.wifi") : "";
         osd.sliders = levels && state == STACK ? sliders() : null;
         if (osd.sliders != null && !menuOpen) { osd.bottom = ""; osd.hint = Text.get("levels.hint"); }
         if (osd.menu != null) osd.menuAt = Math.min(osd.menuAt, osd.menu.length - 1);
@@ -568,6 +582,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 a.row(M_FAST, "read", Text.get(fast ? "menu.read.fast" : "menu.read.best"));
                 a.row(M_LIGHT, "resolution", Text.get(light ? "menu.resolution.half" : "menu.resolution.full"));
             }
+        } else if (page == M_WIFI) {
+            a.row(M_WEB, "web", Text.get(web != null ? "menu.stop" : "menu.start"));
+            a.row(M_NET, "net", Text.get(ownNetwork ? "menu.net.own" : "menu.net.home"));
+            if (web != null) a.row(M_GUIDE, "guide", open);
         } else if (page == M_SETUP) {
             a.row(M_NIGHT, "night", onOff(view[Native.P_NIGHT] != 0));
             a.row(M_DEPTH, "depth", onOff(view[Native.P_DEPTH4] == 0));
@@ -582,6 +600,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             a.row(M_LEVELS, "levels", open);
             a.row(M_SAVE, "save", run);
             a.row(M_BROWSE, "browse", run);
+            a.row(M_WIFI, "wifi", web != null ? onOff(true) : open);
             a.row(M_SETUP, "setup", open);
             a.row(M_EXIT, "exit", run);
         }
@@ -660,7 +679,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case M_SHUTTER: changeExposure(SHUTTER, d); return;
             case M_ISO: changeExposure(ISO, d); return;
             case M_APERTURE: changeExposure(APERTURE, d); return;
-            case M_SHOOT: case M_PICTURE: case M_SETUP: if (d > 0) openPage(i); return;
+            case M_SHOOT: case M_PICTURE: case M_SETUP: case M_WIFI: if (d > 0) openPage(i); return;
+            case M_GUIDE: case M_WEB: return;
+            case M_NET:
+                ownNetwork = !ownNetwork;
+                if (web != null) { wifiOff(); message(Text.get("wifi.again")); }
+                refresh();
+                return;
             case M_LEVELS: if (d > 0) openLevels(); return;
             case M_STRETCH: case M_BLACK: case M_SAT: view[i - M_STRETCH] = step(view[i - M_STRETCH], d, 0, 10); break;
             case M_RED: view[Native.P_RGAIN] = step(view[Native.P_RGAIN], d * 5, 30, 250); break;
@@ -712,7 +737,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         switch (menuId()) {
             case M_START: closeMenu(); startOrStop(); return;
             case M_END: closeMenu(); endStack(); break;
-            case M_SHOOT: case M_PICTURE: case M_SETUP: openPage(menuId()); return;
+            case M_SHOOT: case M_PICTURE: case M_SETUP: case M_WIFI: openPage(menuId()); return;
+            case M_WEB: if (web != null) { wifiOff(); refresh(); } else { closeMenu(); wifiOn(); } return;
+            case M_GUIDE: closeMenu(); guide = true; refresh(); return;
             case M_LEVELS: openLevels(); return;
             case M_DARK: closeMenu(); startDark(); break;
             case M_SAVE: closeMenu(); engine.save(false); break;
@@ -723,6 +750,64 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         refresh();
     }
+
+    // ------------------------------------------------------------------ the stack in a browser, over Wi-Fi
+    private void wifiOn() {
+        if (web == null) {
+            web = new Web(getAssets(), this);
+            if (!web.start()) { web.stop(); web = null; message(Text.get("wifi.failed")); return; }
+        }
+        engine.setWeb(true);
+        guide = true;
+        wifi.start(ownNetwork);
+        refresh();
+    }
+
+    private void wifiOff() {
+        if (web == null) return;
+        guide = false;
+        web.stop();
+        web = null;
+        engine.setWeb(false);
+        wifi.stop();
+    }
+
+    public void onWifi() {
+        if (wifi.state == Wifi.FAILED) { String why = wifi.problem; wifiOff(); message(Text.get(why)); }
+        refresh();
+    }
+
+    public int picture() {
+        if (guide) h.postDelayed(seenOnce, 1000);                // somebody is there: the guide has done its work
+        return engine.webPicture();
+    }
+    private final Runnable seenOnce = new Runnable() { public void run() { if (guide && web != null && web.visited) { guide = false; message(Text.get("wifi.seen")); refresh(); } } };
+    public byte[] jpeg() { return engine.webJpeg(); }
+    public String title() { return webTitle; }
+    public String status() { return webStatus; }
+
+    private void drawGuide() {
+        osd.cardTitle = null;
+        if (!guide || web == null) return;
+        osd.cardTitle = Text.get(wifi.state == Wifi.READY ? "menu.wifi" : "wifi.starting");
+        osd.codes[0] = osd.codes[1] = null;
+        osd.cardLines[0] = osd.cardLines[1] = null;
+        if (wifi.state == Wifi.READY) {
+            osd.cardLines[0] = wifi.own ? new String[] { Text.get("wifi.step1"), wifi.name, Text.get("wifi.password", wifi.password) } : new String[] { Text.get("wifi.same"), wifi.name };
+            osd.cardLines[1] = new String[] { Text.get("wifi.step2"), wifi.url() };
+            if (!wifi.url().equals(codedUrl) || !wifi.name.equals(codedName)) {
+                codedUrl = wifi.url();
+                codedName = wifi.name;
+                code1 = wifi.own ? Qr.encode(wifi.join()) : null;
+                code2 = Qr.encode(codedUrl);
+            }
+            osd.codes[0] = code1;
+            osd.codes[1] = code2;
+        }
+        osd.hint = Text.get("wifi.hint");
+    }
+    private String codedUrl, codedName;
+    private boolean[][] code1, code2;
 
     // ------------------------------------------------------------------ the saved pictures
     private void openPictures() {
@@ -777,6 +862,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         switch (scan) {
             case ScalarInput.ISV_KEY_ENTER:
                 if (menuOpen) menuEnter();
+                else if (guide) { guide = false; refresh(); }
                 else if (levels && state == STACK) slideBack();
                 else if (state == BROWSE) { photoZoom((osd.zoom + 1) % 3); refresh(); }
                 else if (state == LIVE) { if (cam != null) cam.cycleMagnifier(); refresh(); }
@@ -788,6 +874,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 return true;
             case ScalarInput.ISV_KEY_MENU: case ScalarInput.ISV_KEY_SK1:
                 if (state == BROWSE) { closePictures(); refresh(); }
+                else if (guide && !menuOpen) { guide = false; refresh(); }
                 else if (levels && !menuOpen) { levels = false; refresh(); }
                 else if (menuOpen && closePage()) refresh();
                 else if (state != DARK) { menuOpen = !menuOpen; refresh(); }
@@ -795,6 +882,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case ScalarInput.ISV_KEY_S2:
                 Card.log("key shutter");
                 closeMenu();
+                guide = false;
                 startOrStop();
                 return true;
             case ScalarInput.ISV_KEY_DELETE: case ScalarInput.ISV_KEY_SK2: Card.log("key trash"); back(); return true;
@@ -815,6 +903,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     /** trash: one step back - menu, shooting, stack, app */
     private void back() {
         if (menuOpen) { if (!closePage()) menuOpen = false; }
+        else if (guide) guide = false;
         else if (levels) levels = false;
         else if (state == BROWSE) closePictures();
         else if (state == DARK) { stopShooting(); engine.cancel(); state = LIVE; message(Text.get("msg.darkcancelled")); }

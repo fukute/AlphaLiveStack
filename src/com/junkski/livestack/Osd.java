@@ -39,6 +39,10 @@ final class Osd extends View {
     /** view gain, black, middle, white: the sliders under the histogram, or null */
     Slider[] sliders;
     int sliderAt;
+    /** how to get onto the Wi-Fi: a title and two columns of a QR code with lines under it, or null */
+    String cardTitle;
+    final boolean[][][] codes = new boolean[2][][];
+    final String[][] cardLines = new String[2][];
     private final int[] bars = new int[3 * Native.BINS];
 
     Osd(Context c, Engine e) {
@@ -113,7 +117,7 @@ final class Osd extends View {
         if (sliders != null && menu == null) drawLevels(c);
         if (centre.length() > 0 && menu == null && sliders == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
         if (message.length() > 0) {
-            int up = sliders != null && menu == null ? 176 : 0;
+            int up = sliders != null && menu == null ? 82 : 0;
             float size = fit(message, 19, 606), tw;
             text.setTextSize(size);
             tw = text.measureText(message);
@@ -121,15 +125,17 @@ final class Osd extends View {
             c.drawRect(320 - tw / 2 - 14, 402 - up, 320 + tw / 2 + 14, 436 - up, fill);
             say(c, message, 320, 426 - up, size, 0xffffe080, Paint.Align.CENTER);
         }
+        if (cardTitle != null && menu == null) drawCard(c);
         if (menu != null) drawMenu(c);
         c.restore();
     }
 
     /** the histogram of the picture with the places of black, middle and white in it, and the sliders that move them */
     private void drawLevels(Canvas c) {
-        final int x0 = 20, x1 = 620, base = 358, tall = 78, n = Native.BINS;
+        // the histogram on the left, the sliders beside it: most of the picture stays in view
+        final int x0 = 14, x1 = 312, base = 446, tall = 78, n = Native.BINS;
         fill.setColor(0xb0000000);
-        c.drawRect(0, 270, 640, 453, fill);
+        c.drawRect(0, 362, 640, 453, fill);
         synchronized (engine.bitmap) { System.arraycopy(engine.histogram, 0, bars, 0, bars.length); }
         int most = 1;
         for (int i = 3; i < bars.length; i++) if (i % n != 0 && i % n != n - 1) most = Math.max(most, bars[i]);      // not the ends, where what is cut off piles up
@@ -147,20 +153,20 @@ final class Osd extends View {
         for (int i = 0; i < sliders.length; i++) {
             Slider s = sliders[i];
             boolean on = i == sliderAt;
-            int y = 378 + i * 21;
+            int y = 381 + i * 21;
             if (s.mark >= 0) {
                 float x = x0 + (x1 - x0) * s.mark;
                 fill.setColor(ink(on ? 0xffffe080 : 0xffe0e0e0));
-                c.drawRect(x - (on ? 1 : .5f), 276, x + (on ? 1 : .5f), base, fill);
+                c.drawRect(x - (on ? 1 : .5f), base - tall, x + (on ? 1 : .5f), base, fill);
             }
-            if (on) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(8, y - 15, 632, y + 5, fill); }
-            say(c, s.name, x0, y, fit(s.name, 15, 150), Color.WHITE, Paint.Align.LEFT);
-            say(c, s.value, x1, y, 15, 0xffffe080, Paint.Align.RIGHT);
+            if (on) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(322, y - 15, 636, y + 5, fill); }
+            say(c, s.name, 328, y, fit(s.name, 15, 108), Color.WHITE, Paint.Align.LEFT);
+            say(c, s.value, 631, y, 15, 0xffffe080, Paint.Align.RIGHT);
             fill.setColor(ink(0xff909090));
-            c.drawRect(180, y - 6, 540, y - 4, fill);
-            float x = 180 + 360 * s.at;
+            c.drawRect(446, y - 6, 578, y - 4, fill);
+            float x = 446 + 132 * s.at;
             fill.setColor(ink(on ? 0xffffe080 : 0xffe0e0e0));
-            c.drawRect(x - 4, y - 12, x + 4, y + 2, fill);
+            c.drawRect(x - 3, y - 12, x + 3, y + 2, fill);
         }
     }
 
@@ -170,6 +176,31 @@ final class Osd extends View {
         if (to <= from) return;
         fill.setColor(night ? Color.rgb(140, 20, 15) : colour);
         c.drawRect(xa, base - to, xb, base - from, fill);
+    }
+
+    private void drawCard(Canvas c) {
+        fill.setColor(0xff000000);
+        c.drawRect(0, 28, 640, 453, fill);
+        say(c, cardTitle, 320, 58, fit(cardTitle, 19, 600), 0xff90c0ff, Paint.Align.CENTER);
+        for (int k = 0; k < 2; k++) {
+            int x = 160 + 320 * k, y = 86;
+            String[] l = cardLines[k];
+            if (l == null) continue;
+            say(c, l[0], x, y, fit(l[0], 16, 304), Color.WHITE, Paint.Align.CENTER);
+            boolean[][] q = codes[k];
+            if (q != null) {
+                int n = q.length, px = 220 / (n + 8), all = (n + 8) * px, left = x - all / 2, up = y + 12;
+                fill.setColor(ink(Color.WHITE));
+                c.drawRect(left, up, left + all, up + all, fill);
+                fill.setColor(Color.BLACK);
+                for (int r = 0; r < n; r++) for (int i = 0, j; i < n; i = j + 1) {
+                    for (j = i; j < n && q[r][j]; j++) { /* to the end of the dark run */ }
+                    if (j > i) c.drawRect(left + (i + 4) * px, up + (r + 4) * px, left + (j + 4) * px, up + (r + 5) * px, fill);
+                }
+                y = up + all;
+            } else y += 90;
+            for (int i = 1; i < l.length; i++) say(c, l[i], x, y + 2 + i * 26, fit(l[i], 19, 304), 0xffffe080, Paint.Align.CENTER);
+        }
     }
 
     private void drawMenu(Canvas c) {

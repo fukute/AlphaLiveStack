@@ -58,6 +58,8 @@ final class Text {
     }
 
     static String chosen() { return chosen; }
+    /** the code of the language that is on the screen */
+    static synchronized String language() { for (String c : CODES) if (ALL.get(c) == now) return c; return "en"; }
 
     /** the choice after this one in the menu: automatic, then every language */
     static synchronized String after(int d) {

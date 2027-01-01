@@ -5,8 +5,10 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
@@ -210,6 +212,7 @@ final class Engine {
     private void frame(final int r, final int ms) {
         final int[] in = info();
         final int total = totalMs;
+        if (r == Native.OK) { content++; webSoon(); }
         ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms, total); } });
     }
 
@@ -233,7 +236,9 @@ final class Engine {
     void render(int[] p) {
         synchronized (params) { System.arraycopy(p, 0, params, 0, params.length); }
         redraw = true;
+        content++;
         changed = SystemClock.uptimeMillis();
+        webSoon();
         work.removeCallbacks(coarse);
         work.removeCallbacks(fine);
         work.post(coarse);
@@ -247,6 +252,7 @@ final class Engine {
             if (!ready) return;
             darkRun = false;
             totalMs = saved = 0;
+            content++;
             Native.reset();
             Native.darkClear();
             if (live) { lastIso = iso; Card.log("engine: new stack of the live view, " + exposureMs + " ms iso " + iso); return; }
@@ -399,8 +405,17 @@ final class Engine {
     }
 
     private boolean saveJpeg(File f, int w, int h) {
-        Bitmap b = null;
         FileOutputStream o = null;
+        try {
+            o = new FileOutputStream(f);
+            return jpeg(o, 95, w, h);
+        } catch (Throwable t) { Card.log("jpeg: " + t); return false; }
+        finally { if (o != null) try { o.close(); } catch (Exception e) { Card.log("jpeg: " + e); } }
+    }
+
+    /** the whole stack, pixel for pixel, with the settings of the display */
+    private boolean jpeg(OutputStream o, int quality, int w, int h) {
+        Bitmap b = null;
         try {
             ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder());
             int[] p;
@@ -411,14 +426,56 @@ final class Engine {
             if (Native.render(buf, w, h, p, 0) != Native.OK) return false;
             b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
             b.copyPixelsFromBuffer(buf);
-            o = new FileOutputStream(f);
-            return b.compress(Bitmap.CompressFormat.JPEG, 95, o);
+            return b.compress(Bitmap.CompressFormat.JPEG, quality, o);
         } catch (Throwable t) { Card.log("jpeg: " + t); return false; }
-        finally {
-            if (o != null) try { o.close(); } catch (Exception e) { Card.log("jpeg: " + e); }
-            if (b != null) b.recycle();
-        }
+        finally { if (b != null) b.recycle(); }
     }
+
+    // ---- for browsers on the Wi-Fi
+
+    private volatile boolean web;
+    private volatile int content, webNumber;                 // content: goes up with everything that changes the picture
+    private volatile long webAsked = -1000000;
+    private volatile byte[] webJpeg;
+    private int webOf = -1, webCount;
+    private long webMade, webCost;
+
+    void setWeb(boolean on) {
+        web = on;
+        if (!on) { webJpeg = null; webNumber = 0; }
+    }
+
+    byte[] webJpeg() { return webJpeg; }
+
+    /** the number of the picture there is; somebody is looking, so newer ones are made. Any thread */
+    int webPicture() {
+        webAsked = SystemClock.uptimeMillis();
+        if (webOf != content) webSoon();
+        return webNumber;
+    }
+
+    /** at most a quarter of the time goes into these, and none when nobody looks */
+    private void webSoon() {
+        if (!web || SystemClock.uptimeMillis() - webAsked > 12000) return;
+        work.removeCallbacks(webMake);
+        work.postDelayed(webMake, Math.max(0, webMade + Math.max(2000, 4 * webCost) - SystemClock.uptimeMillis()));
+    }
+
+    private final Runnable webMake = new Runnable() { public void run() {
+        int c = content;
+        if (!web || !ready || webOf == c) return;
+        int[] in = info();
+        if (in[Native.I_FRAMES] == 0) { webOf = c; webJpeg = null; webNumber = 0; return; }
+        long t = SystemClock.uptimeMillis();
+        ByteArrayOutputStream o = new ByteArrayOutputStream(300000);
+        if (!jpeg(o, 88, in[Native.I_W], in[Native.I_H])) return;
+        webJpeg = o.toByteArray();
+        webOf = c;
+        webNumber = ++webCount;
+        webMade = SystemClock.uptimeMillis();
+        webCost = webMade - t;
+        if (webCount < 4 || webCount % 50 == 0) Card.log("web: picture " + webCount + ", " + webJpeg.length + " bytes in " + webCost + " ms");
+    } };
 
     void quit() {
         generation++;

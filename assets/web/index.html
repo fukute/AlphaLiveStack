@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=8, viewport-fit=cover">
+<title>AlphaLiveStack</title>
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#cfcfcf;font:15px/1.5 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+header,footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:8px max(12px,env(safe-area-inset-left))}
+#title{color:#fff;flex:1 1 auto;font-variant-numeric:tabular-nums}
+#status{flex:1 1 100%;font-size:13px;color:#9ab89a;min-height:1.5em;font-variant-numeric:tabular-nums}
+#status.off{color:#ffb070}
+figure{margin:0;display:flex;align-items:center;justify-content:center;min-height:40vh}
+#now{display:block;width:100%;max-height:calc(100vh - 118px);object-fit:contain}
+#none{padding:3em 1em;text-align:center}
+button{font:inherit;color:#e8e8e8;background:#222;border:1px solid #555;border-radius:6px;padding:7px 14px}
+button[aria-pressed=true]{border-color:#ffd870;color:#ffd870}
+button:focus-visible,a:focus-visible{outline:2px solid #ffd870;outline-offset:2px}
+ul{list-style:none;margin:0;padding:0 12px 24px}
+li{display:flex;gap:18px;align-items:baseline;padding:9px 0;border-top:1px solid #262626}
+li span{flex:1}
+a{color:#8fc0ff;padding:4px 0}
+body.red #now{filter:grayscale(1)}
+body.red::after{content:"";position:fixed;top:0;right:0;bottom:0;left:0;background:#c00;mix-blend-mode:multiply;pointer-events:none}
+</style>
+</head>
+<body>
+<header><div id="title">AlphaLiveStack</div><div id="status" role="status"></div></header>
+<figure><img id="now" alt="" hidden><div id="none">{{web.waiting}}</div></figure>
+<footer><button id="more" aria-expanded="false">{{web.saved}}</button><button id="red" aria-pressed="false">{{web.red}}</button></footer>
+<ul id="list" hidden></ul>
+<script>
+var shown = -1, loading = false, lost = "{{web.lost}}", $ = function (i) { return document.getElementById(i); };
+function get(u, ok, bad) {
+  var x = new XMLHttpRequest();
+  x.open("GET", u + "?t=" + Date.now());
+  x.timeout = 8000;
+  x.onload = function () { var d; try { d = JSON.parse(x.responseText); } catch (e) { return bad && bad(); } ok(d); };
+  x.onerror = x.ontimeout = function () { if (bad) bad(); };
+  x.send();
+}
+function tick() {
+  get("/state", function (s) {
+    $("title").textContent = s.title;
+    $("status").textContent = s.status;
+    $("status").className = "";
+    if (s.picture > 0 && s.picture !== shown && !loading) load(s.picture);
+    setTimeout(tick, 1500);
+  }, function () { $("status").textContent = lost; $("status").className = "off"; setTimeout(tick, 3000); });
+}
+function load(n) {
+  var i = new Image();
+  loading = true;
+  i.onload = function () { loading = false; shown = n; $("now").src = i.src; $("now").hidden = false; $("none").hidden = true; };
+  i.onerror = function () { loading = false; };
+  i.src = "/now.jpg?n=" + n;
+}
+function list() {
+  get("/list", function (l) {
+    var u = $("list");
+    u.textContent = "";
+    l.forEach(function (f) {
+      var li = document.createElement("li"), s = document.createElement("span");
+      s.textContent = f[0];
+      li.appendChild(s);
+      [["JPG", f[1]], ["FIT", f[2]]].forEach(function (k) {
+        if (!k[1]) return;
+        var a = document.createElement("a");
+        a.href = "/" + f[0] + "." + k[0];
+        if (k[0] === "JPG") a.target = "_blank"; else a.download = f[0] + ".FIT";
+        a.textContent = (k[0] === "JPG" ? "JPEG " : "FITS ") + (k[1] / 1048576).toFixed(1) + " MB";
+        li.appendChild(a);
+      });
+      u.appendChild(li);
+    });
+    if (!l.length) { var e = document.createElement("li"); e.textContent = "{{browse.none}}"; u.appendChild(e); }
+  });
+}
+$("more").onclick = function () { var u = $("list"); u.hidden = !u.hidden; this.setAttribute("aria-expanded", String(!u.hidden)); if (!u.hidden) list(); };
+$("red").onclick = function () { var on = document.body.classList.toggle("red"); this.setAttribute("aria-pressed", String(on)); };
+tick();
+</script>
+</body>
+</html>

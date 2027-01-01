@@ -57,10 +57,19 @@ final class Diag {
             public void uncaughtException(Thread t, Throwable e) {
                 StringWriter s = new StringWriter();
                 e.printStackTrace(new PrintWriter(s, true));
+                Wifi.crashed();
                 Card.logNow("CRASH in " + t.getName() + ": " + s);
                 if (system != null) system.uncaughtException(t, e);
             }
         });
+    }
+
+    /** the app is being closed in the middle of a shot, and not by its user: what does the camera say about it? */
+    static void interrupted() {
+        new Thread("report") { public void run() {
+            save(new File(Card.dir(), "LOGCAT.TXT"), "logcat", "-d", "-v", "threadtime");
+            Card.logNow("closed while shooting: see LOGCAT.TXT");
+        } }.start();
     }
 
     /** off the UI thread: some of these take a while */

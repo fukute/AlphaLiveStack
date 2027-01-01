@@ -74,7 +74,7 @@ NDK の ndk-build や Gradle は使いません。いまの NDK は Android 2.3 
 ## テスト
 
 ```bash
-python3 -m pip install numpy rawpy pillow
+python3 -m pip install numpy rawpy pillow qrcode
 tests/run.sh     # エンジン
 tests/app.sh     # アプリ全体を模擬カメラで通し運転
 ```
@@ -85,7 +85,7 @@ tests/app.sh     # アプリ全体を模擬カメラで通し運転
 * `tests/live_view.py`：日周運動と淡い星雲を入れた 8 ビットの模擬ライブビューで、位置合わせ・ノイズの減り方・星雲の明るさを
   正解と比べます（`run.sh` から実行）
 * `tests/app.sh`：Android とソニー API の代用品（`tests/fake`）の上でアプリを動かし、撮影の失敗・フォルダの繰り上がり・ダーク・
-  保存・3 つのモード・HDMI の抜き差し・保存した画像の表示・設定の復元まで確かめます。画面は `out/screen_*.png` に出ます
+  保存・3 つのモード・Wi-Fi（ページは実際に HTTP で取りに行く）・HDMI の抜き差し・保存した画像の表示・設定の復元まで確かめます。画面は `out/screen_*.png` に出ます
 
 GitHub Actions では Linux・Apple silicon の Mac・Intel の Mac で、準備からビルドとテストまで毎回行います。
 
@@ -113,4 +113,9 @@ GitHub Actions では Linux・Apple silicon の Mac・Intel の Mac で、準備
 * 0.6 までは白飛びした所が赤・ピンク・青・黒になった。加算のときに背景の差を足した値が 16 ビットを超えて 0 に戻っていたことと、
   ホワイトバランスの倍率の違いで G だけが先に頭打ちになっていたことが原因。0.7 で直し、`tests/live_view.py burnt` で調べる
 
-まだ分からないこと：HDMI をつないだときの画面（`screen` の行に出る）、追尾した星空での精度、長時間露出、高階調表示の可否、連続撮影のときの発熱と電池。
+Wi-Fi（0.8）：`Wifi.java` がソニーの `DirectManager`（カメラが親機）か、登録済みのアクセスポイントで電波を使い、`Web.java` が
+`assets/web/index.html` と画像を 8080 番で配ります。画像は誰かが見ている間だけ、時間の 4 分の 1 までで作ります。配るのは画像と
+`LIVESTK` の `ST*.JPG`・`ST*.FIT`・`LOG.TXT` だけで、カメラを操作する口はありません。QR コードは `Qr.java` です。接続の手順は
+[PMCADemo](https://github.com/ma1co/PMCADemo) を参考にしました。名前とパスワードは `LOG.TXT` に書きません。
+
+まだ分からないこと：Wi-Fi で実際につながるか、そのときの処理時間（`wifi`・`web` の行に出る）、HDMI をつないだときの画面（`screen` の行に出る）、追尾した星空での精度、長時間露出、高階調表示の可否、連続撮影のときの発熱と電池。

@@ -23,7 +23,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$SDK_NDK" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: python -m pip install --quiet numpy rawpy pillow
+      - run: python -m pip install --quiet numpy rawpy pillow qrcode
       - run: ./build.sh
       - run: python tests/check_apk.py
       - run: tests/run.sh
@@ -58,7 +58,7 @@ jobs:
           JAVA_HOME="$RUNNER_TEMP/jbr" ./build.sh
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: python -m pip install --quiet numpy rawpy pillow
+      - run: python -m pip install --quiet numpy rawpy pillow qrcode
       - run: python tests/check_apk.py
       - run: tests/run.sh
       - run: tests/app.sh

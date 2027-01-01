@@ -3,7 +3,7 @@
 signatures (their assembler is not packaged by Debian). Nothing generated here goes into the APK."""
 import sys, os, re, glob
 src,dst=sys.argv[1:3]
-WANT=['com/sony/scalar/hardware/CameraEx','com/sony/scalar/hardware/CameraSequence','com/sony/scalar/hardware/DeviceMemory','com/sony/scalar/hardware/DeviceBuffer','com/sony/scalar/hardware/avio/DisplayManager','com/sony/scalar/sysutil/ScalarInput','com/sony/scalar/sysutil/KeyStatus','com/sony/scalar/sysutil/didep/Gpelibrary']
+WANT=['com/sony/scalar/hardware/CameraEx','com/sony/scalar/hardware/CameraSequence','com/sony/scalar/hardware/DeviceMemory','com/sony/scalar/hardware/DeviceBuffer','com/sony/scalar/hardware/avio/DisplayManager','com/sony/wifi/direct/DirectManager','com/sony/wifi/direct/DirectConfiguration','com/sony/scalar/sysutil/ScalarInput','com/sony/scalar/sysutil/KeyStatus','com/sony/scalar/sysutil/didep/Gpelibrary']
 C={}
 for w in WANT:
     for f in glob.glob(src+'/'+w+'.j')+glob.glob(src+'/'+glob.escape(w)+'$*.j'):
@@ -14,7 +14,7 @@ def ty(s):
     while s[0]=='[': a+=1; s=s[1:]
     if s[0]=='L':
         n=s[1:-1]
-        if not (n in C or n.startswith(('java/','android/'))): raise KeyError(n)
+        if not (n in C or n.startswith(('java/','android/'))) or n=='android/net/wifi/IWifiManager': raise KeyError(n)          # hidden in the SDK
         b=n.replace('/','.').replace('$','.')
     else: b=P[s]
     return b+'[]'*a

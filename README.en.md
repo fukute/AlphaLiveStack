@@ -11,7 +11,7 @@ No computer or phone is needed while shooting.
 > (Anthropic's Claude). The author directs the features and tests the app with real equipment.
 
 > **Work in progress**　On a real α7S it shoots, aligns, stacks, displays and saves (tried indoors at 1/20 s). Live stack view works
-> too. It has not been used for observing under the stars yet, nor with HDMI ([what the camera taught us](docs/en/DEVELOPMENT.md#what-the-real-camera-taught-us)).
+> too. It has not been used for observing under the stars yet, nor with Wi-Fi or HDMI ([what the camera taught us](docs/en/DEVELOPMENT.md#what-the-real-camera-taught-us)).
 
 ![Screens (simulated data)](docs/images/screens.png)
 
@@ -29,6 +29,7 @@ No computer or phone is needed while shooting.
 | Display | Whole picture, 1:1, 2:1; red night display; star count, star size, drift and rotation |
 | Saving | Linear FITS (16-bit RGB) and JPEG; shots are taken as RAW+JPEG and all stay on the card (about 20 MB each) |
 | Saved pictures | Shows what was saved in `LIVESTK`, in the camera, with zoom |
+| Phone or computer | Shows the stack in a browser over Wi-Fi and hands out the saved files ([over Wi-Fi](#over-wi-fi)) |
 | HDMI | Shows the app on a television ([about HDMI](#about-hdmi)) |
 
 The screens are in English, Japanese, German, French and Spanish. They follow the camera's language (English when the app
@@ -130,6 +131,26 @@ a small picture against 14 bits and 1060×708).
   single pictures cannot be exposed for long: Live stack suits faint objects better
 * Where the sky is pure black, faint nebulae stay lost however long you stack. Choose a brightness at which the sky is a little grey
 * Darks are not used. Centre switches to the live view itself while stacking goes on
+
+### Over Wi-Fi
+
+A phone or a computer can show the stack in its browser; no app is needed there (new in 0.8, not checked on the camera yet).
+
+1. Turn Airplane Mode off in the camera's menu
+2. In the app's menu choose View on a phone (Wi-Fi), and [Start] at In a browser
+3. Two QR codes appear. The left one joins the camera's Wi-Fi, the right one opens the page. To type instead, use the name and
+   password under the code, and `http://192.168.122.1:8080`
+
+| Connect | When |
+|---|---|
+| To the camera | In the field: the camera is the access point and nothing else is needed. The phone may have no internet meanwhile |
+| Access point | At home: register the access point under Wireless in the camera's menu first. Anybody on that Wi-Fi can look |
+
+* The page follows by itself. The picture is 1060×708 from RAW stacks and 640×360 to 424 from Live stack view
+* Brightness and levels are those set on the camera. The page cannot operate the camera
+* Saved pictures gives you the JPEG and FITS files of `LIVESTK`. Red light keeps your eyes adapted to the dark
+* If the phone says that there is no internet connection, stay connected
+* The battery drains faster. [Stop] in the menu, or leaving the app, turns the Wi-Fi off
 
 ### About HDMI
 

@@ -76,7 +76,7 @@ shots are taken while the live view is being read. The first picture is kept as 
 ## Tests
 
 ```bash
-python3 -m pip install numpy rawpy pillow
+python3 -m pip install numpy rawpy pillow qrcode
 tests/run.sh     # the engine
 tests/app.sh     # the whole app on a simulated camera
 ```
@@ -88,7 +88,7 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
   nebula's brightness are compared with the truth (run by `run.sh`)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
-  saving, the three modes, HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
+  saving, the three modes, Wi-Fi (the page is really fetched over HTTP), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
 
 GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
 
@@ -119,5 +119,11 @@ GitHub Actions does all of this, from setting up to testing, on Linux, an Apple 
 * Until 0.6 burnt-out parts came out red, pink, blue and black. Adding the difference in background could take a sum past 16 bits and back
   to 0, and with the white balance G ran out before R and B. Fixed in 0.7; `tests/live_view.py burnt` checks it
 
-Not known yet: the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
+Wi-Fi (0.8): `Wifi.java` gets the radio going, with Sony's `DirectManager` (the camera as access point) or on a registered access point,
+and `Web.java` serves `assets/web/index.html` and the picture on port 8080. Pictures are made only while somebody is looking, in at most
+a quarter of the time. It gives out the picture and `ST*.JPG`, `ST*.FIT` and `LOG.TXT` of `LIVESTK`, nothing else, and has no way to operate the
+camera. `Qr.java` makes the QR codes. The order of steps follows [PMCADemo](https://github.com/ma1co/PMCADemo). Name and password are not
+written to `LOG.TXT`.
+
+Not known yet: whether the Wi-Fi works on the camera and what it costs (`wifi` and `web` lines of `LOG.TXT`), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
 heat and battery life in continuous shooting.
