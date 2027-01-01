@@ -35,7 +35,7 @@ final class Cam {
     private int refusals;
     private int oldReview = -1;
     private CameraEx.AutoPictureReviewControl review;
-    private volatile int n = 1, d = 1;
+    private volatile int n = 1, d = 1, aperture;             // aperture: hundredths, 0 when the camera cannot set it
     private List<Integer> isos = new ArrayList<Integer>();
     private int iso;
     private int mag, magIndex = -1, panX, panY;
@@ -109,7 +109,8 @@ final class Cam {
             Pair s = m.getShutterSpeed();
             n = (Integer) s.first;
             d = (Integer) s.second;
-            Card.log("camera: ready, format " + m.getPictureStorageFormat() + " iso " + iso + " shutter " + n + "/" + d);
+            try { aperture = Math.max(0, m.getAperture()); } catch (Throwable t) { Card.log("camera: aperture? " + t); }
+            Card.log("camera: ready, format " + m.getPictureStorageFormat() + " iso " + iso + " shutter " + n + "/" + d + " aperture " + aperture);
         } catch (Throwable t) { Card.log("camera: exposure? " + t); }
         if (iso == 0 && isos.contains(6400)) setIso(6400);
     }
@@ -164,6 +165,11 @@ final class Cam {
             });
         } catch (Throwable t) { Card.log("camera: speed listener: " + t); }
         try {
+            ex.setApertureChangeListener(new CameraEx.ApertureChangeListener() {
+                public void onApertureChange(CameraEx.ApertureInfo i, CameraEx c) { aperture = Math.max(0, i.currentAperture); events.onExposureChanged(); }
+            });
+        } catch (Throwable t) { Card.log("camera: aperture listener: " + t); }
+        try {
             ex.setStoreImageCompleteListener(new CameraEx.StoreImageCompleteListener() {
                 public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName); }
             });
@@ -195,6 +201,10 @@ final class Cam {
         if (ex != null) try { if (dir > 0) ex.incrementShutterSpeed(); else ex.decrementShutterSpeed(); } catch (Throwable t) { Card.log("camera: shutter step: " + t); }
     }
 
+    void stepAperture(int dir) {
+        if (ex != null) try { if (dir > 0) ex.incrementAperture(); else ex.decrementAperture(); } catch (Throwable t) { Card.log("camera: aperture step: " + t); }
+    }
+
     void stepIso(int dir) {
         if (isos.isEmpty()) return;
         int at = isos.indexOf(iso);
@@ -211,6 +221,10 @@ final class Cam {
     int iso() { return iso; }
     int exposureMs() { return Names.exposureMs(n, d); }
     boolean bulb() { return n == 65535; }
+    boolean hasAperture() { return aperture > 0; }
+    String apertureText() { return Names.aperture(aperture); }
+    /** to tell whether a stack would go on with the settings it began with */
+    String settings() { return n + "/" + d + " " + iso + " " + aperture; }
     String shutterText() { return Names.shutter(n, d); }
 
     // ---- focusing magnifier

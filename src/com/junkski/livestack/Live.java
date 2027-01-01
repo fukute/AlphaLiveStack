@@ -33,7 +33,7 @@ final class Live {
     private int errors;
     private final int exposureMs;
     /** for the log: pictures asked for, and new ones */
-    int asked, fresh, bytes;
+    int asked, fresh, bytes, readMs, decodeMs;
 
     Live(int exposureMs) { this.exposureMs = exposureMs; }
 
@@ -83,6 +83,7 @@ final class Live {
     Bitmap next() {
         DeviceMemory[] f = null;
         asked++;
+        long t0 = SystemClock.uptimeMillis();
         try {
             f = seq.getPreviewSequenceFrames(1);
             if (f == null || f.length == 0 || f[0] == null) return null;
@@ -96,6 +97,7 @@ final class Live {
             buf.clear();
             buf.get(jpeg, 0, n);
             if (jpeg[0] != (byte) 0xff || jpeg[1] != (byte) 0xd8) throw new IllegalStateException("not a JPEG: " + jpeg[0] + " " + jpeg[1]);
+            long t1 = SystemClock.uptimeMillis();
             CRC32 c = new CRC32();
             c.update(jpeg, 0, Math.min(n, 24000));
             if (c.getValue() == last) return null;
@@ -106,6 +108,8 @@ final class Live {
             if (b == null) throw new IllegalStateException("JPEG of " + n + " bytes not understood");
             bytes = n;
             fresh++;
+            readMs += (int) (t1 - t0);
+            decodeMs += (int) (SystemClock.uptimeMillis() - t1);
             if (!kept) { kept = true; keep(n); }
             return b;
         } catch (Throwable t) {

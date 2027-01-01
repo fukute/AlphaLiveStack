@@ -28,6 +28,15 @@ if sys.argv[1]=='make':
             from PIL import Image
             Image.fromarray(im).save('%s/%03d.JPG'%(d,i),quality=92)
         else: np.dstack([im,np.full((H,W,1),255,np.uint8)]).tofile('%s/%03d.rgba'%(d,i))
+elif sys.argv[1]=='burnt':      # a white lamp over a room that gets darker: must stay white (it once wrapped round to red and black)
+    d=sys.argv[2]
+    if sys.argv[3]=='make':
+        os.makedirs(d,exist_ok=True)
+        for i,v in enumerate((120,90,40,20)):
+            im=np.random.default_rng(i).normal(v,6,(H,W,4)).clip(0,254).astype(np.uint8); im[150:260,220:420]=255; im.tofile('%s/%03d.rgba'%(d,i))
+    else:
+        b=open('out/live.ppm','rb').read(); p=np.frombuffer(b,np.uint8,640*480*3,len(b)-640*480*3).reshape(480,640,3)[200:260,250:390]
+        print('burnt-out part shows as %s..%s'%(p.reshape(-1,3).min(0),p.reshape(-1,3).max(0))); sys.exit(int(p.min()<230))
 else:
     rows=[l for l in open(sys.argv[2]) if l.startswith('live ')]; bad=0; per=N//len(rows)
     for l in rows:

@@ -15,6 +15,7 @@ live() { "$PY" tests/live_view.py check "$1"; }
 [ -f out/sim/live/063.rgba ] || "$PY" tests/live_view.py make out/sim/live
 echo "== this computer: live view"; out/harness.host "$PWD/out/host.so" live out/sim/live 16 4 1 > out/log.txt; live out/log.txt
 out/harness.host "$PWD/out/host.so" live out/sim/live 64 1 2 > out/log.txt; grep -c "stack 0 render 0" out/log.txt | grep -qx 64 && echo "without alignment: every picture is in"
+"$PY" tests/live_view.py burnt out/sim/burnt make; out/harness.host "$PWD/out/host.so" live out/sim/burnt 4 1 2 > /dev/null; "$PY" tests/live_view.py burnt out/sim/burnt check
 $CCH -O2 -w -g -shared -fPIC $SAN -DMAXFRAMES=16 $I jni/core.c jni/jni.c jni/crash.c -o out/host16.so       # a stack that is full goes on
 out/harness.host "$PWD/out/host16.so" live out/sim/live 64 1 1 > out/log.txt; live out/log.txt
 echo "== decoder against LibRaw"; rm -f out/bin.dat; out/harness.host "$PWD/out/host.so" out/sim 0 0 4 >/dev/null; "$PY" tests/libraw_check.py; "$PY" tests/check.py

@@ -57,7 +57,8 @@ No Java needs changing.
 4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
 5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
 6. Display: a quadratic surface is fitted to the background and subtracted (the bright side is rejected, so nebulae stay) → white
-   balance → colour matrix → automatic stretch
+   balance → colour matrix → automatic stretch → levels. Stretch, gain and levels are one table. While the stack stays the same,
+   background and colour are reused, and while a slider moves only every second pixel is drawn each way
 
 It uses about 20 MB of memory, and falls back to 8×8 binning when there is less.
 
@@ -109,6 +110,14 @@ GitHub Actions does all of this, from setting up to testing, on Linux, an Apple 
   saved. **Which of these matters has not been established.** On the start after a restart during a shot, silent shooting and RAW
   alone are turned off
 
-Not known yet: **whether the α7S hands out its live view, how large and how often, and what the slow-shutter live view does** (new in
-0.6; see the `live` lines of `LOG.TXT`), the screen with HDMI connected (`screen` lines), accuracy under the stars, time and memory with the full-frame area, long exposures, the high colour depth display,
+* RAW since 0.4 (full-frame area, 12.9 MB, while shooting goes on), per frame: reading 3.0 s (1.8 s from the card, 1.2 s decoding),
+  aligning and adding 0.8 s, drawing 1.1 s (once every few frames). That is a frame every 4 s or so: exposures of 4 s and more go on
+  without waiting. More than 70 MB stay available
+* With 0.6 the live view came with the first set of settings: 640×360 (the camera was set to 16:9), about 80 KB. Some 6 pictures a second
+  are taken in, limited by fetching and decoding the JPEGs. Aligning and adding 0.1 s, drawing 0.6 s. The α7S has no API for a
+  slow-shutter live view (`isSupportedSlowShutterLiveviewMode` is a `NoSuchMethodError`)
+* Until 0.6 burnt-out parts came out red, pink, blue and black. Adding the difference in background could take a sum past 16 bits and back
+  to 0, and with the white balance G ran out before R and B. Fixed in 0.7; `tests/live_view.py burnt` checks it
+
+Not known yet: the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
 heat and battery life in continuous shooting.

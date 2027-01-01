@@ -40,6 +40,9 @@ final class Names {
         return "1/" + Math.round((float) d / n);
     }
 
+    /** from hundredths */
+    static String aperture(int f) { return f <= 0 ? "--" : f >= 1000 ? "F" + f / 100 : "F" + f / 100 + "." + f % 100 / 10; }
+
     /** identifies the settings a master dark belongs to */
     static int darkTag(int exposureMs, int iso, int bin) { return ((exposureMs / 10) * 4099 + iso / 50 + bin * 1000003) & 0xffffff; }
 

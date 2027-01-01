@@ -36,13 +36,18 @@ final class Engine {
     private final ByteBuffer pixels = ByteBuffer.allocateDirect(W * H * 2).order(ByteOrder.nativeOrder());
     /** drawn by the UI thread, written by the engine thread: hold the bitmap's lock */
     final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
+    /** of that picture, before the levels; the same lock */
+    final int[] histogram = new int[3 * Native.BINS];
 
     private volatile int generation, pending;
-    private volatile boolean fast, clip = true, align = true;
+    private volatile boolean fast, clip = true;
+    /** ALIGN_* */
+    private volatile int align;
+    static final int ALIGN_AUTO = 0, ALIGN_STARS = 1, ALIGN_NONE = 2;
     private File last;                    // find thread only
     private long drawn;
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
-    private int totalMs, lastIso, darkCount, bin, seen;
+    private int totalMs, lastIso, darkCount, bin, seen, saved;      // saved: pictures in the stack when it was last saved
     private volatile int shot, storedShot;      // counts shots taken, and the last of them the camera reported as saved
     private volatile boolean reports;     // whether it reports that at all
 
@@ -65,8 +70,8 @@ final class Engine {
     }
 
     int pending() { return pending; }
-    void setOptions(boolean fastRead, boolean reject, boolean toStars) { fast = fastRead; clip = reject; align = toStars; }
-    private int flags() { return (clip ? Native.CLIP : 0) | (align ? 0 : Native.NOALIGN); }
+    void setOptions(boolean fastRead, boolean reject, int alignment) { fast = fastRead; clip = reject; align = alignment; }
+    private int flags() { return (clip ? Native.CLIP : 0) | (align == ALIGN_NONE ? Native.NOALIGN : align == ALIGN_AUTO ? Native.AUTOALIGN : 0); }
 
     /** 4 or 8; empties the stack */
     void setBinning(final int b) {
@@ -208,23 +213,31 @@ final class Engine {
         ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms, total); } });
     }
 
-    private void renderNow() {
+    private void renderNow() { renderNow(false); }
+
+    private void renderNow(boolean draft) {
         redraw = false;
         int[] p;
         synchronized (params) { p = params.clone(); }
+        p[Native.P_DRAFT] = draft ? 1 : 0;
         if (Native.render(pixels, W, H, p, 0) != Native.OK) return;
-        synchronized (bitmap) { pixels.rewind(); bitmap.copyPixelsFromBuffer(pixels); }
+        synchronized (bitmap) { pixels.rewind(); bitmap.copyPixelsFromBuffer(pixels); Native.histogram(histogram); }
         ui.post(new Runnable() { public void run() { listener.onImage(); } });
     }
 
-    private final Runnable rerender = new Runnable() { public void run() { if (ready) renderNow(); } };
+    private final Runnable coarse = new Runnable() { public void run() { if (ready && redraw) renderNow(true); } },
+            fine = new Runnable() { public void run() { if (ready) renderNow(); } };
+    private volatile long changed;
 
-    /** new display settings; only the last of several quick changes is drawn */
+    /** new display settings: drawn coarsely at once, to follow the keys, and finely when they rest */
     void render(int[] p) {
         synchronized (params) { System.arraycopy(p, 0, params, 0, params.length); }
         redraw = true;
-        work.removeCallbacks(rerender);
-        work.post(rerender);
+        changed = SystemClock.uptimeMillis();
+        work.removeCallbacks(coarse);
+        work.removeCallbacks(fine);
+        work.post(coarse);
+        work.postDelayed(fine, 500);
     }
 
     /** drops what is queued and starts an empty stack, with the dark for these settings when there is one */
@@ -233,7 +246,7 @@ final class Engine {
         work.post(new Runnable() { public void run() {
             if (!ready) return;
             darkRun = false;
-            totalMs = 0;
+            totalMs = saved = 0;
             Native.reset();
             Native.darkClear();
             if (live) { lastIso = iso; Card.log("engine: new stack of the live view, " + exposureMs + " ms iso " + iso); return; }
@@ -299,7 +312,7 @@ final class Engine {
             long t0 = SystemClock.uptimeMillis(), last = t0;
             int n = 0, r = Native.OK;
             while (liveWanted && n < Native.LIVE_MAX && (n == 0 || SystemClock.uptimeMillis() - t0 < 900)) {
-                if (redraw && !hidden) renderNow();
+                if (redraw && !hidden) renderNow(true);
                 Bitmap b = live.next();
                 if (b == null) {
                     if (live.broken() || SystemClock.uptimeMillis() - last > 8000 + 3 * liveMs) { Card.logNow("live: pictures stopped"); liveWanted = false; closeLive(); noLive(); return; }
@@ -324,10 +337,10 @@ final class Engine {
                 long t2 = SystemClock.uptimeMillis();
                 frame(r, (int) (t2 - t0));
                 int[] in = info();
-                boolean draw = !hidden && (in[Native.I_FRAMES] <= 3 * Native.LIVE_MAX || t2 - drawn > 2L * renderMs);      // most of the time is for the light
+                boolean draw = !hidden && ((in[Native.I_FRAMES] <= 3 * Native.LIVE_MAX || t2 - drawn > 2L * renderMs) && t2 - changed > 500);      // most of the time is for the light
                 if (draw) { renderNow(); drawn = SystemClock.uptimeMillis(); renderMs = drawn - t2; }
                 if (liveLog < 8 || liveLog % 30 == 0) Card.log("live " + n + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4] + " d " + in[5] + "," + in[6]
-                        + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " | pictures " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (draw ? renderMs : 0) + " ms, jpeg " + live.bytes + ", asked " + live.asked + " new " + live.fresh + (liveLog < 3 ? Diag.memory() : ""));
+                        + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " | pictures " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (draw ? renderMs : 0) + " ms, read " + live.readMs + " decode " + live.decodeMs + " in all, jpeg " + live.bytes + ", asked " + live.asked + " new " + live.fresh + (liveLog < 3 ? Diag.memory() : ""));
                 liveLog++;
             } else if (r != Native.OK) { Card.log("live: add " + r); liveWanted = false; frame(r, 0); closeLive(); return; }
             if (!liveWanted) { if (!hidden) renderNow(); closeLive(); return; }
@@ -376,8 +389,10 @@ final class Engine {
             if (!ready) return;
             int[] in = info();
             if (in[Native.I_FRAMES] == 0) { if (!quiet) say(Text.get("msg.nothing")); return; }
+            if (quiet && in[Native.I_FRAMES] == saved) return;          // nothing new since
             File base = Card.nextResult();
             int r = Native.saveFits(base.getPath() + ".FIT", totalMs, lastIso);
+            if (r == Native.OK) saved = in[Native.I_FRAMES];
             boolean jpg = saveJpeg(new File(base.getPath() + ".JPG"), in[Native.I_W], in[Native.I_H]);
             say(r == Native.OK ? Text.get("msg.saved", base.getName() + (jpg ? " (FITS+JPEG)" : " (FITS)")) : Text.get("msg.notsaved"));
         } });
@@ -392,7 +407,7 @@ final class Engine {
             synchronized (params) { p = params.clone(); }
             p[Native.P_ZOOM] = 1;
             p[Native.P_PANX] = p[Native.P_PANY] = 512;
-            p[Native.P_NIGHT] = p[Native.P_DEPTH4] = 0;
+            p[Native.P_NIGHT] = p[Native.P_DEPTH4] = p[Native.P_DRAFT] = 0;
             if (Native.render(buf, w, h, p, 0) != Native.OK) return false;
             b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
             b.copyPixelsFromBuffer(buf);
