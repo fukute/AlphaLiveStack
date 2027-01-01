@@ -45,6 +45,8 @@ final class Engine {
     final int[] histogram = new int[Native.HISTS * Native.BINS];
 
     private volatile int generation, pending;
+    private volatile int stack;           // goes up with every begin(); UI thread
+    private int inStack;                  // the one the work thread is at
     private volatile boolean fast, clip = true;
     /** ALIGN_* */
     private volatile int align;
@@ -217,7 +219,8 @@ final class Engine {
         final int[] in = info();
         final int total = totalMs;
         if (r == Native.OK) { content++; webSoon(); }
-        ui.post(new Runnable() { public void run() { listener.onFrame(r, in, ms, total); } });
+        final int of = inStack;
+        ui.post(new Runnable() { public void run() { if (of == stack) listener.onFrame(r, in, ms, total); } });      // not the last frame of a stack that is over
     }
 
     private void renderNow() { renderNow(false); }
@@ -252,7 +255,9 @@ final class Engine {
     /** drops what is queued and starts an empty stack, with the dark for these settings when there is one */
     void begin(final int exposureMs, final int iso, final boolean live) {
         generation++;
+        final int number = ++stack;
         work.post(new Runnable() { public void run() {
+            inStack = number;
             if (!ready) return;
             darkRun = false;
             totalMs = saved = 0;
