@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Engine tests. Everywhere: the engine compiled for this computer, with sanitizers. On Linux with qemu-user and
 # gcc-arm-linux-gnueabi: also the very library that goes into the APK. Python: numpy, rawpy
-set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh
+set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh; need_jdk
 PY=${PYTHON:-python3}; mkdir -p out; CCH=${CC:-cc}
 JM=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -n 1)"); I="-I$JAVA_HOME/include -I$JM"
 echo "== soft-float helpers"; $CCH -O2 -w tests/softfp_test.c -o out/softfp_test; out/softfp_test

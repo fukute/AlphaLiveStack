@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the whole app (keys, shooting loop, files, engine, screens) on a desktop JVM against the stand-ins in tests/fake.
-set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh
+set -euo pipefail; cd "$(dirname "$0")/.."; . tools/env.sh; need_jdk
 PY=${PYTHON:-python3}; rm -rf out/fake out/fakecls out/card out/host; mkdir -p out/fakecls out/card out/host
 [ -f out/sim/truth.npy ] || "$PY" tests/make_arw.py out/sim 16
 "$PY" tests/fake/gen.py out/fake; mkdir -p out/fake/com/sony/scalar/sysutil; cp stubs/com/sony/scalar/sysutil/*.java out/fake/com/sony/scalar/sysutil/

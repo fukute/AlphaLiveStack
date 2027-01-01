@@ -46,7 +46,15 @@ jobs:
           unset ANDROID_NDK_HOME ANDROID_NDK ANDROID_NDK_ROOT
           (yes || true) | tools/setup_mac.sh
       - name: Build
-        run: unset ANDROID_NDK_HOME; ./build.sh
+        run: |
+          unset ANDROID_NDK_HOME
+          ./build.sh
+      - name: Build with a Java without jni.h (as in Android Studio)
+        run: |
+          unset ANDROID_NDK_HOME
+          . tools/env.sh
+          cp -RL "$JAVA_HOME" "$RUNNER_TEMP/jbr" && rm -rf "$RUNNER_TEMP/jbr/include" out AlphaLiveStack.apk
+          JAVA_HOME="$RUNNER_TEMP/jbr" ./build.sh
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet numpy rawpy

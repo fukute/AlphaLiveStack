@@ -17,7 +17,7 @@
 
 | 道具 | 用途 | `setup_mac.sh` が入れる版 |
 |---|---|---|
-| JDK 17 か 21 | javac | openjdk@21（Android Studio 付属でも可） |
+| JDK 17 か 21 | javac | openjdk@21（ビルドだけなら Android Studio 付属でも可。テストには openjdk@21 が必要） |
 | Android SDK | aapt・d8・zipalign・apksigner | platforms;android-34、build-tools;35.0.0 |
 | Android NDK | clang と ld.lld（ARM 用） | 27.2.12479018 |
 

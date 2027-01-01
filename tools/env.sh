@@ -26,6 +26,7 @@ find_sdk() {
 SDK_PLATFORM=android-34 SDK_BUILD_TOOLS=35.0.0 SDK_NDK=27.2.12479018
 pick() { if [ -d "$1/$2" ]; then echo "$1/$2"; else ls -d "$1"/*[0-9] 2>/dev/null | sort -V | tail -n 1 || true; fi; }
 
+need_jdk() { [ -f "$JAVA_HOME/include/jni.h" ] || die "the tests need a full JDK (Android Studio's has no jni.h): brew install openjdk@21"; }
 find_java || JAVA_HOME=
 if [ -n "$JAVA_HOME" ]; then export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"; fi
 BUILD_TOOLS= PLATFORM_JAR=

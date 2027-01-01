@@ -17,7 +17,7 @@
 
 | Tool | For | Version `setup_mac.sh` installs |
 |---|---|---|
-| JDK 17 or 21 | javac | openjdk@21 (Android Studio's own will do) |
+| JDK 17 or 21 | javac | openjdk@21 (Android Studio's own will do for building; the tests need openjdk@21) |
 | Android SDK | aapt, d8, zipalign, apksigner | platforms;android-34, build-tools;35.0.0 |
 | Android NDK | clang and ld.lld for ARM | 27.2.12479018 |
 
