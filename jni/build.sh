@@ -14,7 +14,7 @@ $CLANG $CF -fvisibility=default -Wno-incompatible-library-redeclaration -c libcs
 "$LLD" -m armelf_linux_eabi -shared -soname libc.so -o "$OUT/stub/libc.so" "$OUT/stub/libc.o"
 for f in core jni crash softfp; do $CLANG $CF -isystem include "${JNI[@]}" -c $f.c -o "$OUT/$f.o"; done
 # Android 2.3's linker knows only the old hash table, plain relocations and 4 KB pages
-link() { local LAST=("$@"); "$LLD" -m armelf_linux_eabi -shared -soname liblivestack.so -Bsymbolic --hash-style=sysv --pack-dyn-relocs=none --no-rosegment -z norelro \
-  -z max-page-size=4096 --gc-sections --no-undefined --build-id=none "${LAST[@]}" "$OUT/core.o" "$OUT/jni.o" "$OUT/crash.o" "$OUT/softfp.o" "$OUT/stub/libc.so"; }
+link() { "$LLD" -m armelf_linux_eabi -shared -soname liblivestack.so -Bsymbolic --hash-style=sysv --pack-dyn-relocs=none --no-rosegment -z norelro \
+  -z max-page-size=4096 --gc-sections --no-undefined --build-id=none "$@" "$OUT/core.o" "$OUT/jni.o" "$OUT/crash.o" "$OUT/softfp.o" "$OUT/stub/libc.so"; }
 link -s -o "$OUT/liblivestack.so"
 link -o "$OUT/liblivestack.sym.so"      # the same code with names, to read the addresses in CRASH.TXT
