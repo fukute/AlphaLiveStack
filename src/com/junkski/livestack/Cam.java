@@ -38,6 +38,11 @@ final class Cam {
     private volatile int n = 1, d = 1, aperture;             // aperture: hundredths, 0 when the camera cannot set it
     private List<Integer> isos = new ArrayList<Integer>();
     private int iso;
+    // white balance: as the camera had it, until the user chooses another one here
+    static final String KELVIN = "color-temp";
+    private final List<String> wbs = new ArrayList<String>();
+    private String oldWb, wb;                                // wb: null for the camera's own
+    private int oldKelvin, kelvin = 5500, kelvinLow = 2500, kelvinHigh = 9900;
     private int mag, magIndex = -1, panX, panY;
     private List<Integer> mags = new ArrayList<Integer>();
 
@@ -73,6 +78,15 @@ final class Cam {
             try { if (m.isSupportedSlowShutterLiveviewMode()) oldSlow = m.getSlowShutterLiveviewMode(); } catch (Throwable t) { Card.log("camera: slow live view? " + t); }
             try { for (Object o : m.getSupportedISOSensitivities()) if ((Integer) o > 0) isos.add((Integer) o); } catch (Throwable t) { Card.log("camera: isos? " + t); }
             try { for (Object o : m.getSupportedPreviewMagnification()) if ((Integer) o > 0) mags.add((Integer) o); } catch (Throwable t) { Card.log("camera: mags? " + t); }
+            try {
+                oldWb = p.getWhiteBalance();
+                if (p.getSupportedWhiteBalance() != null) for (String s : p.getSupportedWhiteBalance()) if (Text.has("wb." + s)) wbs.add(s);
+                oldKelvin = m.getColorTemperatureForWhiteBalance();
+                int a = m.getMinColorTemperatureForWhiteBalance(), b = m.getMaxColorTemperatureForWhiteBalance();
+                if (a > 0 && b > a) { kelvinLow = a; kelvinHigh = b; }
+                if (oldKelvin >= kelvinLow && oldKelvin <= kelvinHigh) kelvin = oldKelvin;
+                Card.log("camera: white balance " + oldWb + " " + oldKelvin + "K of " + p.getSupportedWhiteBalance() + " " + kelvinLow + "-" + kelvinHigh + "K");
+            } catch (Throwable t) { Card.log("camera: white balance? " + t); }
             Card.log("camera: focus " + oldFocus + " scene " + oldScene + " aps-c " + oldArea + " slow live view " + oldSlow + " format " + oldFormat + " drive " + oldDrive
                     + " lenr " + haveLenr + "/" + oldLenr + " silent " + haveSilent + "/" + oldSilent + " isos " + isos + " mags " + mags);
             try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); haveRawJpeg = m.getSupportedPictureStorageFormats().contains(RAW_JPEG); } catch (Throwable t) { /* log only */ }
@@ -218,6 +232,36 @@ final class Cam {
         events.onExposureChanged();
     }
 
+    // ---- white balance: what the live view shows, and what the camera notes in a RAW for the colours of its picture
+    boolean hasWb() { return !wbs.isEmpty(); }
+    boolean hasKelvin() { return KELVIN.equals(wb); }
+    /** the choice, to keep it for the next time: null for the camera's own */
+    String wb() { return wb; }
+    int kelvin() { return kelvin; }
+
+    void setWb(String v, int k) {
+        if (v != null && !wbs.contains(v)) return;
+        wb = v;
+        kelvin = Math.max(kelvinLow, Math.min(kelvinHigh, k));
+        writeWb(v == null ? oldWb : v, v == null ? oldKelvin : kelvin);
+    }
+
+    private void writeWb(final String v, final int k) {
+        if (v == null) return;
+        set("white balance", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { p.setWhiteBalance(v); } });
+        if (v.equals(KELVIN) && k > 0) set("colour temperature", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setColorTemperatureForWhiteBalance(k); } });
+    }
+
+    void stepWb(int d) {
+        int n = wbs.size() + 1, at = (wb == null ? 0 : wbs.indexOf(wb) + 1) + d;      // the first is the camera's own
+        at = (at % n + n) % n;
+        setWb(at == 0 ? null : wbs.get(at - 1), kelvin);
+    }
+
+    void stepKelvin(int d) { if (hasKelvin()) setWb(wb, (kelvin + 50) / 100 * 100 + d * 100); }
+
+    String wbText() { return wb == null ? Text.get("menu.area.0") : hasKelvin() ? kelvin + "K" : Text.get("wb." + wb); }
+
     int iso() { return iso; }
     int exposureMs() { return Names.exposureMs(n, d); }
     boolean bulb() { return n == 65535; }
@@ -225,6 +269,8 @@ final class Cam {
     String apertureText() { return Names.aperture(aperture); }
     /** to tell whether a stack would go on with the settings it began with */
     String settings() { return n + "/" + d + " " + iso + " " + aperture; }
+    /** the same for the live view, whose colours are mixed by the camera */
+    String liveSettings() { return settings() + " " + wb + " " + (hasKelvin() ? kelvin : 0); }
     String shutterText() { return Names.shutter(n, d); }
 
     // ---- focusing magnifier
@@ -260,6 +306,7 @@ final class Cam {
         set("format back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { if (oldFormat != null) m.setPictureStorageFormat(oldFormat); } });
         if (haveLenr) set("lenr back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(oldLenr); } });
         setSilent(oldSilent);
+        if (wb != null) writeWb(oldWb, oldKelvin);
         setArea(0);
         if (oldSlow != null) set("slow live view back", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSlowShutterLiveviewMode(oldSlow); } });
         try { if (review != null && oldReview >= 0) review.setPictureReviewTime(oldReview); ex.setAutoPictureReviewControl(null); } catch (Throwable t) { Card.log("camera: review back: " + t); }

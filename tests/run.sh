@@ -15,6 +15,9 @@ live() { "$PY" tests/live_view.py check "$1"; }
 [ -f out/sim/live/063.rgba ] || "$PY" tests/live_view.py make out/sim/live
 echo "== this computer: live view"; out/harness.host "$PWD/out/host.so" live out/sim/live 16 4 1 > out/log.txt; live out/log.txt
 out/harness.host "$PWD/out/host.so" live out/sim/live 64 1 2 > out/log.txt; grep -c "stack 0 render 0" out/log.txt | grep -qx 64 && echo "without alignment: every picture is in"
+"$PY" -c "import re;n=float(re.findall(r'noise 1/([0-9.]+)',open('out/log.txt').read())[-1]);print('64 pictures: noise measured 1/%s, expected 1/8'%n);assert 6.8<n<9.2"
+[ -f out/sim/focus/empty.rgba ] || "$PY" tests/focus.py make out/sim/focus
+echo "== this computer: focus"; out/harness.host "$PWD/out/host.so" focus 640 360 8 out/sim/focus/star*.rgba out/sim/focus/page*.rgba out/sim/focus/empty.rgba > out/log.txt; "$PY" tests/focus.py check out/sim/focus out/log.txt
 "$PY" tests/live_view.py burnt out/sim/burnt make; out/harness.host "$PWD/out/host.so" live out/sim/burnt 4 1 2 > /dev/null; "$PY" tests/live_view.py burnt out/sim/burnt check
 $CCH -O2 -w -g -shared -fPIC $SAN -DMAXFRAMES=16 $I jni/core.c jni/jni.c jni/crash.c -o out/host16.so       # a stack that is full goes on
 out/harness.host "$PWD/out/host16.so" live out/sim/live 64 1 1 > out/log.txt; live out/log.txt
@@ -24,6 +27,7 @@ bash jni/build.sh; arm-linux-gnueabi-gcc $I -O1 -w tests/harness.c -o out/harnes
 ARM="qemu-arm -L /usr/arm-linux-gnueabi -E LD_LIBRARY_PATH=$PWD/out/native/stub out/harness.arm $PWD/out/native/liblivestack.so"
 echo "== the camera's library, on an emulated ARM"; $ARM out/sim 16 0 4 > out/log.txt; expect out/log.txt
 $ARM live out/sim/live 16 4 1 > out/log.txt; live out/log.txt; tail -n 2 out/log.txt | head -n 1
+$ARM focus 640 360 8 out/sim/focus/star*.rgba out/sim/focus/page*.rgba out/sim/focus/empty.rgba > out/log.txt; "$PY" tests/focus.py check out/sim/focus out/log.txt | tail -n 1
 rm -f out/bin.dat; $ARM out/sim 0 0 4 >/dev/null; "$PY" tests/check.py
 rm -f out/CRASH.TXT; (CRASH=out/CRASH.TXT $ARM out/sim 1 0 4 >/dev/null 2>&1) || true
 grep -q "signal 0000000b phase render" out/CRASH.TXT || die "no report of a native crash"

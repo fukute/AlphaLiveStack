@@ -11,7 +11,7 @@ No computer or phone is needed while shooting.
 > (Anthropic's Claude). The author directs the features and tests the app with real equipment.
 
 > **Work in progress**　On a real α7S it shoots, aligns, stacks, displays and saves (tried indoors at 1/20 s). Live stack view works
-> too. It has not been used for observing under the stars yet, nor with Wi-Fi or HDMI ([what the camera taught us](docs/en/DEVELOPMENT.md#what-the-real-camera-taught-us)).
+> too. A phone has shown its page over Wi-Fi. It has not been used for observing under the stars yet, nor with HDMI ([what the camera taught us](docs/en/DEVELOPMENT.md#what-the-real-camera-taught-us)).
 
 ![Screens (simulated data)](docs/images/screens.png)
 
@@ -24,9 +24,10 @@ No computer or phone is needed while shooting.
 | Live stack view | Keeps stacking the live view itself (640×360 to 424) while you watch the picture grow. No shutter, no files on the card |
 | Automatic rejection | Frames dimmed by cloud or impossible to align are left out; satellite and aircraft trails are rejected per pixel |
 | Processing | Light-pollution gradient, automatic stretch, saturation, red, blue, noise reduction, hot pixels, dark subtraction |
-| Exposure | Shutter speed, ISO and aperture from the menu; changed while stacking, they start the stack anew |
-| Levels | View gain, low (black), middle and high (white) on sliders under an RGB histogram |
-| Display | Whole picture, 1:1, 2:1; red night display; star count, star size, drift and rotation |
+| Exposure | Shutter speed, ISO, aperture and white balance from the menu; changed while stacking, they start the stack anew |
+| Focus assist | Keeps measuring the size of the stars (or the sharpness of a scene): number, percentage of the best so far, a line of the last 20 seconds and the star enlarged |
+| Levels | View gain, low (black), middle and high (white) on sliders under a histogram (RGB, overall brightness, R, G or B) |
+| Display | Whole picture, 1:1, 2:1; red night display; star count, star size, drift, rotation and how much noise has gone, as measured |
 | Saving | Linear FITS (16-bit RGB) and JPEG; shots are taken as RAW+JPEG and all stay on the card (about 20 MB each) |
 | Saved pictures | Shows what was saved in `LIVESTK`, in the camera, with zoom |
 | Phone or computer | Shows the stack in a browser over Wi-Fi and hands out the saved files ([over Wi-Fi](#over-wi-fi)) |
@@ -86,7 +87,7 @@ First choose Live stack, Storage stack or Live stack view under Mode in the menu
 | Wheel | ISO | saturation | select |
 | Trash | leave the app | stop → again: save and back to standby | back |
 | Playback | saved pictures | save FITS and JPEG | |
-| C1 | | open / close histogram and levels | |
+| C1 | open / close focus assist | open / close histogram and levels | |
 | Fn | text on / off | same | |
 
 First steps:
@@ -107,10 +108,41 @@ standby screen with the front dial (shutter speed) and the rear dial (ISO). Chan
 under way, and **the stack begins anew** (it is saved first if it holds a minute or more). The aperture changes only with a lens
 whose aperture the camera controls.
 
+White balance is one of the camera's kinds or a colour temperature (2500–9900 K in steps of 100). The camera's own setting is put back
+when the app closes, and the app's choice returns with the app. In Live stack it does not touch the stack of RAW data, which goes on;
+the colours change with the next shot. In Live stack view the pictures themselves change colour, so the stack begins anew.
+
+### Focus assist
+
+Press C1 on the standby screen, or choose Focus assist in the menu (new in 0.9, not checked on the camera yet). Turn the focus ring
+and look for the best number. It is safest to run past it once, so that the best is known, and then to come back to it.
+
+| Shown | Meaning |
+|---|---|
+| Star size | How far the light of the bright stars spreads, in live-view pixels. **Smaller** is better |
+| Sharpness | Without stars: how steep the edges in the middle of the picture are. **Larger** is better |
+| % and the line | The value now and over the last 20 seconds, with the best so far as 100% |
+
+Centre magnifies, left and right switch between stars and scene (when magnified they move), Playback forgets the best value, and Trash
+or C1 ends it. The shutter button goes straight on to stacking. The numbers are on the page for phones too, so you can read them at the
+focus ring.
+
+### Going on, or beginning anew
+
+After live view / stop, under Shooting, decides:
+
+| Setting | When you look at the live view itself | After a stop |
+|---|---|---|
+| go on (default) | stacking goes on meanwhile; coming back shows it | resuming adds to the same stack |
+| new stack | the stack is over; coming back begins an empty one | resuming begins an empty one |
+
+A stack of a minute or more is saved before it is emptied. Begin a new stack in the menu does so at any time. Another shutter speed, ISO
+or aperture always begins a new stack.
+
 ### Histogram and levels
 
 Press C1 on the stack screen, or choose Histogram and levels in the menu. Up and down choose a slider, left, right and the dials move
-it, Centre puts it back.
+it, Centre puts it back. Graph, the last row, chooses what the histogram draws as lines: RGB, the overall brightness, R, G or B.
 
 | Slider | What it does |
 |---|---|
@@ -120,6 +152,21 @@ it, Centre puts it back.
 | High (white) | Everything right of it becomes white |
 
 Only the view changes, not the stack. Saved JPEGs have it, FITS files do not. Burnt-out parts hold no data and stay white.
+
+### How the noise goes down
+
+The noise of N stacked frames is about 1/√N of one: a quarter with 16, an eighth with 64. "noise 1/5.7" at the bottom of the screen is
+measured against the first frame. The app keeps the stack in two halves beside the whole and looks at what they do not agree on, so it
+works whatever is in the picture.
+
+The grain you see depends on more than the number of frames, because the automatic stretch follows the noise. Stacking shows as, under
+Picture, decides:
+
+| Setting | With more frames |
+|---|---|
+| fainter light | faint objects get brighter and brighter, and the grain looks the same (as up to 0.8) |
+| both (default) | the grain goes down and faint objects get brighter |
+| less noise | the brightness stays and only the grain goes down |
 
 ### Live stack view
 
@@ -146,7 +193,8 @@ A phone or a computer can show the stack in its browser; no app is needed there 
 | To the camera | In the field: the camera is the access point and nothing else is needed. The phone may have no internet meanwhile |
 | Access point | At home: register the access point under Wireless in the camera's menu first. Anybody on that Wi-Fi can look |
 
-* The page follows by itself. The picture is 1060×708 from RAW stacks and 640×360 to 424 from Live stack view
+* The page follows by itself and says how many frames are in the picture and how old it is. While you hold the button for the first
+  picture, it shows that of the same stack, to compare the noise. The picture is 1060×708 from RAW stacks and 640×360 to 424 from Live stack view
 * Brightness and levels are those set on the camera. The page cannot operate the camera
 * Saved pictures gives you the JPEG and FITS files of `LIVESTK`. Red light keeps your eyes adapted to the dark
 * If the phone says that there is no internet connection, stay connected

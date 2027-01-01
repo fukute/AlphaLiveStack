@@ -28,11 +28,17 @@ enum { P_STRETCH, P_BLACK, P_SAT, P_RGAIN, P_BGAIN, P_BG, P_NR, P_ZOOM,
        P_GAIN,                    /* of the view, in thirds of a stop */
        P_LOW, P_MID, P_HIGH,      /* levels, 0..100 of the histogram: what becomes black, middle grey and white */
        P_DRAFT,                   /* every second pixel both ways, to follow a slider */
+       P_HOLD,                    /* the stretch follows the noise of the stack (0), of its first frame (2), or what is between (1) */
        P_COUNT };
-#define LS_BINS 128               /* of the histogram of each colour */
+#define LS_BINS 128               /* of each histogram */
+#define LS_HISTS 4                /* red, green, blue, brightness */
 
 enum { I_FRAMES, I_REJECTED, I_STARS, I_MATCHED, I_FWHM10, I_DX10, I_DY10,
-       I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_TREAD, I_TDECODE, I_RAWW, I_RAWH, I_LOOSE, I_COUNT };
+       I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_TREAD, I_TDECODE, I_RAWW, I_RAWH, I_LOOSE,
+       I_QUIET10,                 /* how many times less noise than in the first frame, measured, x 10; 0: not known */
+       I_COUNT };
+
+enum { F_STARS, F_SIZE100, F_X, F_Y, F_SHARP, F_COUNT };     /* ls_focus */
 
 extern const char *volatile ls_phase;        /* what the engine is doing, for the crash report */
 void ls_crash_init(const char *file);
@@ -52,7 +58,8 @@ int  ls_dark_save(const char *path, int tag);
 int  ls_dark_load(const char *path, int tag);
 void ls_info(int *out);
 int  ls_render(uint16_t *dst565, int dw, int dh, const int *p, int source); /* source 0 stack, 1 current frame */
-void ls_histogram(int *out);                  /* 3 * LS_BINS: red, green, blue of the last ls_render, before the levels */
+void ls_histogram(int *out);                  /* LS_HISTS * LS_BINS: of the last ls_render, before the levels */
+int  ls_focus(const uint8_t *rgba, int w, int h, int *out);   /* a live-view picture: star sizes and the sharpness of the middle, F_* */
 int  ls_save_fits(const char *path, int exptime_ms, int iso);
 void ls_test_transform(int *out4);           /* a,b (Q16), tx,ty (Q16) of the last match */
 #endif

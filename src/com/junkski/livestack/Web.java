@@ -25,6 +25,9 @@ final class Web {
     interface Source {
         /** number of the picture there is, 0 for none; being asked means that somebody is looking */
         int picture();
+        /** in that picture, and how many seconds ago it was made */
+        int frames();
+        int age();
         byte[] jpeg();
         String title();
         String status();
@@ -77,7 +80,7 @@ final class Web {
             if (path.equals("/")) { text(out, "200 OK", "text/html", page(), body); return; }
             if (path.equals("/state")) {
                 visited = true;
-                text(out, "200 OK", "application/json", "{\"picture\":" + source.picture() + ",\"title\":" + quote(source.title()) + ",\"status\":" + quote(source.status()) + "}", body);
+                text(out, "200 OK", "application/json", "{\"picture\":" + source.picture() + ",\"frames\":" + source.frames() + ",\"age\":" + source.age() + ",\"title\":" + quote(source.title()) + ",\"status\":" + quote(source.status()) + "}", body);
                 return;
             }
             if (path.equals("/now.jpg")) {

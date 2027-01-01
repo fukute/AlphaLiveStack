@@ -10,6 +10,8 @@ header,footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;paddin
 #title{color:#fff;flex:1 1 auto;font-variant-numeric:tabular-nums}
 #status{flex:1 1 100%;font-size:13px;color:#9ab89a;min-height:1.5em;font-variant-numeric:tabular-nums}
 #status.off{color:#ffb070}
+#about{flex:1 1 100%;font-size:13px;color:#8a8a8a;min-height:1.5em;font-variant-numeric:tabular-nums}
+#first{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 figure{margin:0;display:flex;align-items:center;justify-content:center;min-height:40vh}
 #now{display:block;width:100%;max-height:calc(100vh - 118px);object-fit:contain}
 #none{padding:3em 1em;text-align:center}
@@ -25,12 +27,12 @@ body.red::after{content:"";position:fixed;top:0;right:0;bottom:0;left:0;backgrou
 </style>
 </head>
 <body>
-<header><div id="title">AlphaLiveStack</div><div id="status" role="status"></div></header>
+<header><div id="title">AlphaLiveStack</div><div id="status" role="status"></div><div id="about"></div></header>
 <figure><img id="now" alt="" hidden><div id="none">{{web.waiting}}</div></figure>
-<footer><button id="more" aria-expanded="false">{{web.saved}}</button><button id="red" aria-pressed="false">{{web.red}}</button></footer>
+<footer><button id="first" hidden></button><button id="more" aria-expanded="false">{{web.saved}}</button><button id="red" aria-pressed="false">{{web.red}}</button></footer>
 <ul id="list" hidden></ul>
 <script>
-var shown = -1, loading = false, lost = "{{web.lost}}", $ = function (i) { return document.getElementById(i); };
+var shown = -1, loading = false, now = null, first = null, lost = "{{web.lost}}", $ = function (i) { return document.getElementById(i); };
 function get(u, ok, bad) {
   var x = new XMLHttpRequest();
   x.open("GET", u + "?t=" + Date.now());
@@ -44,17 +46,37 @@ function tick() {
     $("title").textContent = s.title;
     $("status").textContent = s.status;
     $("status").className = "";
-    if (s.picture > 0 && s.picture !== shown && !loading) load(s.picture);
+    if (s.picture > 0 && s.picture !== shown && !loading) load(s.picture, s.frames);
+    if (now) about(s.picture === shown ? s.age : Math.round((Date.now() - now.at) / 1000));
     setTimeout(tick, 1500);
   }, function () { $("status").textContent = lost; $("status").className = "off"; setTimeout(tick, 3000); });
 }
-function load(n) {
-  var i = new Image();
+function load(n, frames) {
+  var x = new XMLHttpRequest();
   loading = true;
-  i.onload = function () { loading = false; shown = n; $("now").src = i.src; $("now").hidden = false; $("none").hidden = true; };
-  i.onerror = function () { loading = false; };
-  i.src = "/now.jpg?n=" + n;
+  x.open("GET", "/now.jpg?n=" + n);
+  x.responseType = "blob";
+  x.timeout = 20000;
+  x.onloadend = function () {                 // also after an error and when it took too long: the next round asks again
+    loading = false;
+    if (x.status !== 200 || !x.response || !x.response.size) return;
+    var old = now;
+    shown = n;
+    now = { src: URL.createObjectURL(x.response), frames: frames, at: Date.now() };
+    if (!first || frames < old.frames) { if (first && first !== old) URL.revokeObjectURL(first.src); first = now; }      // fewer than before: a new stack
+    if (old && old !== first) setTimeout(function () { URL.revokeObjectURL(old.src); }, 3000);
+    $("first").hidden = first === now;
+    $("first").textContent = "{{web.first}}".replace("%d", first.frames);
+    if (!held) $("now").src = now.src;
+    $("now").hidden = false;
+    $("none").hidden = true;
+    about(0);
+  };
+  x.send();
 }
+function about(s) { $("about").textContent = "{{web.picture}}".replace("%d", now.frames).replace("%s", "{{time.s}}".replace("%d", s)); }
+var held = false;
+function hold(on) { if (!first || held === on) return; held = on; $("now").src = (on ? first : now).src; $("first").setAttribute("aria-pressed", String(on)); }
 function list() {
   get("/list", function (l) {
     var u = $("list");
@@ -77,6 +99,10 @@ function list() {
   });
 }
 $("more").onclick = function () { var u = $("list"); u.hidden = !u.hidden; this.setAttribute("aria-expanded", String(!u.hidden)); if (!u.hidden) list(); };
+["pointerdown", "touchstart", "mousedown"].forEach(function (e) { $("first").addEventListener(e, function (x) { x.preventDefault(); hold(true); }); });
+["pointerup", "pointercancel", "touchend", "mouseup", "blur"].forEach(function (e) { window.addEventListener(e, function () { hold(false); }); });
+$("first").onkeydown = function (e) { if (e.key === " " || e.key === "Enter") { e.preventDefault(); hold(true); } };
+$("first").onkeyup = function () { hold(false); };
 $("red").onclick = function () { var on = document.body.classList.toggle("red"); this.setAttribute("aria-pressed", String(on)); };
 tick();
 </script>

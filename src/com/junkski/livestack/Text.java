@@ -77,6 +77,8 @@ final class Text {
         return s == null ? key : s;
     }
 
+    static boolean has(String key) { return ALL.containsKey("en") && ALL.get("en").containsKey(key); }
+
     static String get(String key, Object... values) {
         try { return String.format(Locale.US, get(key), values); }
         catch (RuntimeException e) { return get(key); }          // a slip in a translation must not stop the app

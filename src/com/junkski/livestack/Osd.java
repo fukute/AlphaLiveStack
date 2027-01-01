@@ -43,7 +43,14 @@ final class Osd extends View {
     String cardTitle;
     final boolean[][][] codes = new boolean[2][][];
     final String[][] cardLines = new String[2][];
-    private final int[] bars = new int[3 * Native.BINS];
+    private final int[] bins = new int[Native.HISTS * Native.BINS];
+    /** of the histogram: the three colours, the brightness, or one colour */
+    static final int RGB = 0, LIGHT = 1, RED = 2;
+    int channel;
+    /** the focus meter over the live view, or null, and what it looks at, enlarged */
+    Focus focus;
+    Bitmap spot;
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), pixels = new Paint();
 
     Osd(Context c, Engine e) {
         super(c);
@@ -115,9 +122,10 @@ final class Osd extends View {
             }
         }
         if (sliders != null && menu == null) drawLevels(c);
+        if (focus != null && menu == null) drawFocus(c);
         if (centre.length() > 0 && menu == null && sliders == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
         if (message.length() > 0) {
-            int up = sliders != null && menu == null ? 82 : 0;
+            int up = (sliders != null || focus != null) && menu == null ? 82 : 0;
             float size = fit(message, 19, 606), tw;
             text.setTextSize(size);
             tw = text.measureText(message);
@@ -136,47 +144,82 @@ final class Osd extends View {
         final int x0 = 14, x1 = 312, base = 446, tall = 78, n = Native.BINS;
         fill.setColor(0xb0000000);
         c.drawRect(0, 362, 640, 453, fill);
-        synchronized (engine.bitmap) { System.arraycopy(engine.histogram, 0, bars, 0, bars.length); }
-        int most = 1;
-        for (int i = 3; i < bars.length; i++) if (i % n != 0 && i % n != n - 1) most = Math.max(most, bars[i]);      // not the ends, where what is cut off piles up
+        synchronized (engine.bitmap) { System.arraycopy(engine.histogram, 0, bins, 0, bins.length); }
+        int first = channel == RGB ? 0 : channel == LIGHT ? 3 : channel - RED, last = channel == RGB ? 2 : first, most = 1;
+        for (int k = first; k <= last; k++) for (int i = 1; i < n - 1; i++) most = Math.max(most, bins[k * n + i]);      // not the ends, where what is cut off piles up
         double scale = tall / Math.log(1 + most);
-        for (int i = 0; i < n; i++) {
-            float xa = x0 + (x1 - x0) * i / (float) n, xb = x0 + (x1 - x0) * (i + 1) / (float) n;
-            int r = (int) Math.min(tall, Math.log(1 + bars[i]) * scale), g = (int) Math.min(tall, Math.log(1 + bars[n + i]) * scale), b = (int) Math.min(tall, Math.log(1 + bars[2 * n + i]) * scale);
-            int low = Math.min(r, Math.min(g, b)), high = Math.max(r, Math.max(g, b)), middle = r + g + b - low - high;
-            bar(c, xa, xb, base, 0, low, 0xffb0b0b0);
-            bar(c, xa, xb, base, low, middle, (r > low ? 0xffc00000 : 0xff000000) | (g > low ? 0xff00a000 : 0) | (b > low ? 0xff2040f0 : 0));
-            bar(c, xa, xb, base, middle, high, r == high ? 0xffc03030 : g == high ? 0xff30a030 : 0xff3050f0);
+        for (int k = last; k >= first; k--) {
+            line.setColor(night ? Color.rgb(210, 40 + 30 * k, 30) : k == 0 ? 0xffff5050 : k == 1 ? 0xff50e050 : k == 2 ? 0xff6090ff : 0xffe8e8e8);
+            line.setStrokeWidth(1.6f);
+            float px = 0, py = 0;
+            for (int i = 0; i < n; i++) {
+                float x = x0 + (x1 - x0) * (i + .5f) / n, y = base - (float) Math.min(tall, Math.log(1 + bins[k * n + i]) * scale);
+                if (i > 0) c.drawLine(px, py, x, y, line);
+                px = x;
+                py = y;
+            }
         }
         fill.setColor(ink(0xff808080));
         c.drawRect(x0, base, x1, base + 1, fill);
         for (int i = 0; i < sliders.length; i++) {
             Slider s = sliders[i];
             boolean on = i == sliderAt;
-            int y = 381 + i * 21;
+            float y = 377 + i * 17.5f;
             if (s.mark >= 0) {
                 float x = x0 + (x1 - x0) * s.mark;
                 fill.setColor(ink(on ? 0xffffe080 : 0xffe0e0e0));
                 c.drawRect(x - (on ? 1 : .5f), base - tall, x + (on ? 1 : .5f), base, fill);
             }
-            if (on) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(322, y - 15, 636, y + 5, fill); }
-            say(c, s.name, 328, y, fit(s.name, 15, 108), Color.WHITE, Paint.Align.LEFT);
-            say(c, s.value, 631, y, 15, 0xffffe080, Paint.Align.RIGHT);
+            if (on) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(322, y - 13, 636, y + 4, fill); }
+            say(c, s.name, 328, y, fit(s.name, 14, 108), Color.WHITE, Paint.Align.LEFT);
+            say(c, s.at < 0 && on ? "< " + s.value + " >" : s.value, 631, y, 14, 0xffffe080, Paint.Align.RIGHT);
+            if (s.at < 0) continue;                            // a choice, not a slider
             fill.setColor(ink(0xff909090));
             c.drawRect(446, y - 6, 578, y - 4, fill);
             float x = 446 + 132 * s.at;
             fill.setColor(ink(on ? 0xffffe080 : 0xffe0e0e0));
-            c.drawRect(x - 3, y - 12, x + 3, y + 2, fill);
+            c.drawRect(x - 3, y - 11, x + 3, y + 1, fill);
+        }
+    }
+
+    /** the last 20 seconds as a line that runs against the best so far, the numbers, and the star itself */
+    private void drawFocus(Canvas c) {
+        final int x0 = 14, x1 = 312, base = 446, tall = 76, n = Focus.KEEP, have = focus.count();
+        fill.setColor(0xb0000000);
+        c.drawRect(0, 362, 640, 453, fill);
+        fill.setColor(ink(0xff606060));
+        for (int k = 0; k <= 4; k++) c.drawRect(x0, base - tall * k / 4f, x1, base - tall * k / 4f + 1, fill);
+        line.setColor(ink(0xffffe080));
+        line.setStrokeWidth(2);
+        float px = 0, py = -1;
+        for (int i = have - 1; i >= 0; i--) {
+            float q = focus.quality(i), x = x1 - (x1 - x0) * i / (float) (n - 1), y = base - tall * q;
+            if (q < 0) { py = -1; continue; }
+            if (py >= 0) c.drawLine(px, py, x, y, line);
+            px = x;
+            py = y;
+        }
+        float q = focus.quality(0);
+        int colour = q >= .95f ? 0xffa0e0a0 : Color.WHITE;
+        String name = Text.get(focus.stars ? "focus.star" : "focus.scene"), best = Text.get("focus.best", focus.text(focus.best()));
+        say(c, name, 326, 382, fit(name, 15, 200), 0xffb0b0b0, Paint.Align.LEFT);
+        if (q < 0) { String s = Text.get("focus.none"); say(c, s, 326, 410, fit(s, 17, 206), 0xffff9060, Paint.Align.LEFT); }
+        else {
+            say(c, focus.text(focus.now()), 326, 412, 27, colour, Paint.Align.LEFT);
+            say(c, Math.round(q * 100) + "%", 532, 412, 20, colour, Paint.Align.RIGHT);
+        }
+        fill.setColor(ink(0xff404040));
+        c.drawRect(326, 419, 532, 427, fill);
+        if (q > 0) { fill.setColor(ink(colour)); c.drawRect(326, 419, 326 + 206 * q, 427, fill); }
+        say(c, best, 326, 445, fit(best, 15, 206), 0xffffe080, Paint.Align.LEFT);
+        if (spot != null) {
+            src.set(0, 0, spot.getWidth(), spot.getHeight());
+            dst.set(546, 365, 630, 449);
+            c.drawBitmap(spot, src, dst, pixels);
         }
     }
 
     int[] engineHistogram() { synchronized (engine.bitmap) { return engine.histogram.clone(); } }      // for the tests
-
-    private void bar(Canvas c, float xa, float xb, int base, int from, int to, int colour) {
-        if (to <= from) return;
-        fill.setColor(night ? Color.rgb(140, 20, 15) : colour);
-        c.drawRect(xa, base - to, xb, base - from, fill);
-    }
 
     private void drawCard(Canvas c) {
         fill.setColor(0xff000000);

@@ -38,7 +38,8 @@ static struct {
     int tRead, tDecode; int black4; int wbR, wbB;                                     /* Q8, relative to G */
     u32 recip[MAXFRAMES + 1];
     u8 lut1[4096]; u8 lut2[4096]; u8 pre1[4096]; u8 pre2[4096];      /* to the screen; to the histogram */
-    int hist[3][LS_BINS]; int drawn;                  /* the stack has not changed since it was drawn */
+    int sigma1, quiet10;                              /* noise of the first frame, as sigma[1]; see noise_step */
+    int hist[LS_HISTS][LS_BINS]; int drawn;                  /* the stack has not changed since it was drawn */
 } S;
 
 static u8 *iobuf;                 /* raw rows of one 32-row chunk */
@@ -46,6 +47,7 @@ static int iocap, linecap;
 static u16 *line, *curve;         /* one decoded row, 14-bit tone curve [4096] */
 static u16 *tone;                 /* the same for the 11-bit codes in the file, with room for overshoot [4096] */
 static u32 *acc[3];
+static u16 *fbuf; static int fbufN;                   /* ls_focus: brightness, the last pictures blended */
 
 /* ---------------------------------------------------------------- helpers */
 static float fsqrt_(float x) { if (x <= 0) return 0; union { float f; u32 i; } u; u.f = x;
@@ -79,7 +81,7 @@ int ls_init(int bin) {
     return LS_OK;
 }
 static u16 *chr; static int chrN;
-void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; free(tone); tone = 0; }
+void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; free(tone); tone = 0; free(fbuf); fbuf = 0; fbufN = 0; }
 static int alloc_planes(int rw, int rh, int full, int scale) {  /* full: pixels in a whole raw row, margins included */
     int w = rw / scale, h = rh / scale, n = w * h, ok = 1;
     if (line && linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; if (!line) return LS_E_MEM; }
@@ -96,7 +98,7 @@ static int alloc_planes(int rw, int rh, int full, int scale) {  /* full: pixels 
 void ls_reset(void) {
     S.drawn = 0;
     if (S.w) { for (int c = 0; c < 3; c++) memset(S.sum[c], 0, S.w * S.h * 4); memset(S.cnt, 0, S.w * S.h * 2); }
-    S.nframes = S.total = S.liveN = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = 0;
+    S.nframes = S.total = S.liveN = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = S.sigma1 = S.quiet10 = 0;
 }
 
 /* ---------------------------------------------------------------- ARW */
@@ -447,6 +449,36 @@ static int blind_match(Xf *out) {
 }
 static int need_matches(void) { int m = S.nref < S.nstar ? S.nref : S.nstar; m = m / 4; return clampi(m, 4, 12); }
 
+/* ---------------------------------------------------------------- how much noise is left */
+/* At some thousand places two half stacks are kept beside the stack, of the difference of two near pixels (lamps that flicker and
+ * passing haze change both alike). What the halves do not agree on is noise and nothing else, whatever is in the picture, and half
+ * of that is the noise of the whole stack. */
+#define NS 4096
+static struct { int seen[NS], sum[2][NS]; u16 cnt[NS], n[2][NS]; float one; } N;
+static int noise_at(int k) { int step = S.w * S.h / NS; return k * step + (int)((u32)k * 7919u % step); }
+static void noise_see(int k, int i) { N.seen[k] = (int)S.sum[1][i] - (int)S.sum[1][i + 2]; N.cnt[k] = S.cnt[i] == S.cnt[i + 2] ? S.cnt[i] : 0; }
+static void noise_step(void) {
+    static u16 dev[NS]; int first = S.nframes == 1, m = 0, size = S.w * S.h; if (size < NS) return;
+    for (int k = 0; k < NS; k++) {
+        int i = noise_at(k); if (i + 2 >= size) continue;
+        int was = N.seen[k], had = N.cnt[k]; noise_see(k, i);
+        if (first) { N.sum[0][k] = N.seen[k]; N.n[0][k] = 1; N.sum[1][k] = N.n[1][k] = 0; continue; }
+        if (had && N.cnt[k] == had + 1) { int h = N.n[0][k] > N.n[1][k]; N.sum[h][k] += N.seen[k] - was; N.n[h][k]++; }
+        int a = N.n[0][k], b = N.n[1][k], level = stack_px(1, i); if (!b || level < PED + 12 || level > 64000) continue;      /* cut off at black, or burnt out */
+        int d = N.sum[0][k] * 8 / a - N.sum[1][k] * 8 / b; if (d < 0) d = -d;
+        dev[m++] = d > 65535 ? 65535 : d; }
+    if (first) { N.one = 0; S.quiet10 = 0; return; }
+    if (m < 400) { S.quiet10 = 0; return; }
+    int lim = kth(dev, m, m / 2) * 5 + 8, n = 0; u32 t = 0; for (int k = 0; k < m; k++) if (dev[k] <= lim) { t += dev[k]; n++; }
+    float d = (float)t / n; int a = (S.nframes + 1) / 2, b = S.nframes / 2;      /* the mean instead of the middle: the live view has coarse steps */
+    if (N.one <= 0) { if (S.nframes > 2) return; N.one = d * .7071f; }
+    float now = d * fsqrt_((float)a * b) / (a + b); S.quiet10 = now > 0 ? clampi((int)(N.one / now * 10 + .5f), 10, 9999) : 0;
+}
+static void noise_halve(void) { if (S.w * S.h < NS) return;      /* with the stack, when that is full */
+    for (int k = 0; k < NS; k++) { int i = noise_at(k); if (i + 2 >= S.w * S.h) continue;
+        for (int h = 0; h < 2; h++) { int n = N.n[h][k]; if (n > 1) { N.sum[h][k] = N.sum[h][k] / n * (n / 2); N.n[h][k] = n / 2; } }
+        noise_see(k, i); } }
+
 /* ---------------------------------------------------------------- stacking */
 int ls_stack(int flags) {
     S.drawn = 0;
@@ -455,7 +487,7 @@ int ls_stack(int flags) {
         int n = S.w * S.h; for (int i = 0; i < n; i++) { int k = S.cnt[i] >> 1;
             for (int c = 0; c < 3; c++) S.sum[c][i] = k ? stack_px(c, i) * (u32)k : 0;
             S.cnt[i] = k; }
-        S.nframes = MAXFRAMES / 2; }
+        S.nframes = MAXFRAMES / 2; noise_halve(); }
     ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); ls_phase = "stars"; find_stars(); ls_phase = "match";
     int w = S.w, h = S.h, n = w * h;
     if (!S.nframes) S.loose = (flags & LS_AUTOALIGN) && S.nstar < 10;
@@ -465,7 +497,7 @@ int ls_stack(int flags) {
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; S.haveLast = 1; S.matched = S.nstar;
         for (int c = 0; c < 3; c++) { S.refbg[c] = S.bg[c]; for (int i = 0; i < n; i++) S.sum[c][i] = S.cur[c][i]; }
         for (int i = 0; i < n; i++) S.cnt[i] = 1;
-        S.nframes = 1; S.total = S.lastN; return LS_OK;
+        S.nframes = 1; S.total = S.lastN; S.sigma1 = S.sigma[1]; noise_step(); return LS_OK;
     }
     if (align && S.nref < 5) { for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];      /* begun without stars: line up from here on */
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; }
@@ -502,7 +534,7 @@ int ls_stack(int flags) {
             S.cnt[i]++;
         }
     }
-    S.nframes++; S.total += S.lastN; return LS_OK;
+    S.nframes++; S.total += S.lastN; noise_step(); return LS_OK;
 }
 
 /* ---------------------------------------------------------------- dark */
@@ -546,7 +578,7 @@ void ls_info(int *o) {
     if (S.haveLast) { float cx = S.w * .5f, cy = S.h * .5f;
         o[I_DX10] = (int)((S.last.a * cx - S.last.b * cy + S.last.tx - cx) * 10 * S.scale); o[I_DY10] = (int)((S.last.b * cx + S.last.a * cy + S.last.ty - cy) * 10 * S.scale);
         o[I_ROTMDEG] = rot_mdeg(S.last.a, S.last.b); }
-    o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot; o[I_TREAD] = S.tRead; o[I_TDECODE] = S.tDecode; o[I_RAWW] = S.rw; o[I_RAWH] = S.rh; o[I_LOOSE] = S.loose;
+    o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot; o[I_TREAD] = S.tRead; o[I_TDECODE] = S.tDecode; o[I_RAWW] = S.rw; o[I_RAWH] = S.rh; o[I_LOOSE] = S.loose; o[I_QUIET10] = S.quiet10;
 }
 void ls_test_transform(int *o) { o[0] = (int)(S.last.a * 65536); o[1] = (int)(S.last.b * 65536); o[2] = (int)(S.last.tx * 65536); o[3] = (int)(S.last.ty * 65536); }
 
@@ -646,7 +678,9 @@ int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     /* white: where the first colour burns out. Cutting all three there keeps burnt-out parts white instead of pink */
     int white = 61439; for (int c = 0; c < 3; c++) { int t = (65535 - bg[c]) * (gain[c] >> 2) >> 6; if (t < white) white = t; }
     if (white < 4096) white = 4096;
-    int sh = build_lut(sg[1], white, p), top3; memset(S.hist, 0, sizeof S.hist);
+    /* A stretch that follows the noise shows ever fainter light and always the same grain; one that stays shows the grain go */
+    int ref = sg[1], hold = stack ? p[P_HOLD] : 0; if (hold && S.sigma1 > ref) ref = hold > 1 ? S.sigma1 : (int)fsqrt_((float)ref * S.sigma1);
+    int sh = build_lut(ref, white, p), top3; memset(S.hist, 0, sizeof S.hist);
     int sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
     int step, x0, y0, K, zoom = p[P_ZOOM];
     if (zoom == 0) { int s1 = (w << 12) / dw, s2 = (h << 12) / dh; step = s1 > s2 ? s1 : s2; x0 = ((w << 12) - dw * step) / 2; y0 = ((h << 12) - dh * step) / 2; }
@@ -720,7 +754,7 @@ int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
                 r += Y; g += Y; bl += Y;
             }
             r += sh; g += sh; bl += sh;
-            if (count && !(x & 3)) { S.hist[0][PRE(r)]++; S.hist[1][PRE(g)]++; S.hist[2][PRE(bl)]++; }
+            if (count && !(x & 3)) { int i0 = PRE(r), i1 = PRE(g), i2 = PRE(bl); S.hist[0][i0]++; S.hist[1][i1]++; S.hist[2][i2]++; S.hist[3][(i0 * 77 + i1 * 150 + i2 * 29) >> 8]++; }
             r = r <= 0 ? 0 : r < 4096 ? S.lut1[r] : S.lut2[(r > 65535 ? 65535 : r) >> 4];
             g = g <= 0 ? 0 : g < 4096 ? S.lut1[g] : S.lut2[(g > 65535 ? 65535 : g) >> 4];
             bl = bl <= 0 ? 0 : bl < 4096 ? S.lut1[bl] : S.lut2[(bl > 65535 ? 65535 : bl) >> 4];
@@ -742,6 +776,54 @@ int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
         if (draft && y + 1 < dh) memcpy(d + dw, d, dw * 2);
     }
     return LS_OK;
+}
+
+/* ---------------------------------------------------------------- focus */
+/* Size of the stars: twice the mean distance of their light from its centre, in pixels of the live view; the middle one of the
+ * brightest few. Sharpness, for everything else: the steepness of the edges in the middle of the picture over its brightness. */
+#define FR 12
+int ls_focus(const u8 *p, int w, int h, int *o) {
+    static u16 smp[2048]; static int keepX, keepY; int n = w * h, fresh = fbufN != n; memset(o, 0, F_COUNT * 4);
+    if (w < 64 || h < 64) return LS_E_SIZE;
+    if (fresh) { free(fbuf); fbuf = malloc(n * 2); fbufN = fbuf ? n : 0; keepX = keepY = -99; if (!fbuf) return LS_E_MEM; }
+    ls_phase = "focus"; u16 *f = fbuf;
+    for (int i = 0; i < n; i++, p += 4) { int v = p[0] * 77 + p[1] * 150 + p[2] * 29; f[i] = fresh ? v : (f[i] + v + 1) >> 1; }
+    int m = 0, step = n / 2048; for (int i = step / 2; i < n && m < 2048; i += step) smp[m++] = f[i];
+    int bg = kth(smp, m, m / 2); for (int i = 0; i < m; i++) { int d = smp[i] - bg; smp[i] = d < 0 ? -d : d; }
+    int mad = kth(smp, m, m / 2), lim = bg + clampi(mad * 9, 10 << 8, 120 << 8);
+
+    enum { MOST = 24 }; struct { int x, y, v; } s[MOST]; int ns = 0;      /* the highest peaks, none within reach of a higher one */
+    for (int y = FR + 1; y < h - FR - 1; y++) { const u16 *r = f + y * w; for (int x = FR + 1; x < w - FR - 1; x++) {
+        int v = r[x]; if (v < lim || v < r[x - 1] || v <= r[x + 1] || v < r[x - w] || v <= r[x + w] || v < r[x - w - 1] || v < r[x - w + 1] || v <= r[x + w - 1] || v <= r[x + w + 1]) continue;
+        int k = 0, near = -1; for (; k < ns; k++) { int dx = s[k].x - x, dy = s[k].y - y; if (dx * dx + dy * dy < FR * FR) { near = k; if (s[k].v >= v) break; } }
+        if (near >= 0 && k < ns) continue;
+        for (k = 0; k < ns; ) { int dx = s[k].x - x, dy = s[k].y - y; if (dx * dx + dy * dy < FR * FR) s[k] = s[--ns]; else k++; }
+        if (ns < MOST) k = ns++; else { k = 0; for (int i = 1; i < ns; i++) if (s[i].v < s[k].v) k = i; if (s[k].v >= v) continue; }
+        s[k].x = x; s[k].y = y; s[k].v = v; } }
+    u16 size[MOST]; int good = 0, bx = -1, by = -1, bv = 0, kept = 0;
+    for (int k = 0; k < ns; k++) {
+        const u16 *c = f + s[k].y * w + s[k].x; u16 ring[8 * FR]; int nr = 0;
+        for (int d = -FR; d < FR; d++) { ring[nr++] = c[d - FR * w]; ring[nr++] = c[FR + d * w]; ring[nr++] = c[-d + FR * w]; ring[nr++] = c[-FR - d * w]; }
+        int base = kth(ring, nr, nr / 2), high = kth(ring, nr, nr * 9 / 10), top = s[k].v - base; if (top < (8 << 8) || (high - base) * 4 > top) continue;      /* not a star, but part of something */
+        int cut = top / 12 > mad * 3 ? top / 12 : mad * 3; u32 t = 0; int sx = 0, sy = 0;
+        for (int dy = 1 - FR; dy < FR; dy++) for (int dx = 1 - FR; dx < FR; dx++) { int v = (c[dy * w + dx] - base) >> 4; if (dx * dx + dy * dy >= FR * FR || v * 16 < cut) continue; t += v; sx += v * dx; sy += v * dy; }
+        if (!t) continue;
+        float cx = (float)sx / t, cy = (float)sy / t, q = 0;
+        for (int dy = 1 - FR; dy < FR; dy++) for (int dx = 1 - FR; dx < FR; dx++) { int v = (c[dy * w + dx] - base) >> 4; if (dx * dx + dy * dy >= FR * FR || v * 16 < cut) continue;
+            float ex = dx - cx, ey = dy - cy; q += v * fsqrt_(ex * ex + ey * ey); }
+        int hfd = (int)(200 * q / t + .5f); if (hfd > 1500) continue;
+        size[good++] = hfd; int dx = s[k].x - keepX, dy = s[k].y - keepY, same = dx * dx + dy * dy < 100;      /* the same star as before, as long as it is there */
+        if (same > kept || (same == kept && s[k].v > bv)) { bx = s[k].x; by = s[k].y; bv = s[k].v; kept = same; } }
+    if (good) { o[F_STARS] = good; o[F_SIZE100] = kth(size, good, good / 2); keepX = o[F_X] = bx; keepY = o[F_Y] = by; } else { keepX = keepY = -99; o[F_X] = w / 2; o[F_Y] = h / 2; }
+
+    /* noise of a gradient from its middle value, which edges hardly touch; then only what is well above it counts */
+    int xa = w / 4, xb = w - xa, ya = h / 4, yb = h - ya, na = (xb - xa) * (yb - ya); m = 0; step = na / 2048;
+    for (int i = step / 2; i < na && m < 2048; i += step) { const u16 *c = f + (ya + i / (xb - xa)) * w + xa + i % (xb - xa); int d = c[1] - c[-1]; smp[m++] = d < 0 ? -d : d; }
+    int thr = (kth(smp, m, m / 2) * 6 >> 4) + 24, wide = xb - xa; thr *= thr; u32 e = 0, t = 0;      /* sums of row means: they fit */
+    for (int y = ya; y < yb; y++) { const u16 *r = f + y * w; u32 row = 0, edge = 0; for (int x = xa; x < xb; x++) { row += r[x];
+        int gx = (r[x + 1] - r[x - 1]) >> 4, gy = (r[x + w] - r[x - w]) >> 4, g = gx * gx + gy * gy; if (g > thr) edge += g >> 4; }
+        t += row / wide; e += edge / wide; }
+    float mean = (float)t / (yb - ya) / 16 + 32; o[F_SHARP] = (int)(1000 * fsqrt_((float)e / (yb - ya) * 16) / mean); return LS_OK;
 }
 
 /* ---------------------------------------------------------------- FITS (16-bit, 3 planes, linear) */

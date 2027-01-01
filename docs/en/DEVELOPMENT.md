@@ -57,8 +57,17 @@ No Java needs changing.
 4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
 5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
 6. Display: a quadratic surface is fitted to the background and subtracted (the bright side is rejected, so nebulae stay) → white
-   balance → colour matrix → automatic stretch → levels. Stretch, gain and levels are one table. While the stack stays the same,
+   balance → colour matrix → automatic stretch → levels. The stretch goes by the noise of now, by that of the first frame, or by what is
+   between them (`P_HOLD`). Stretch, gain and levels are one table. While the stack stays the same,
    background and colour are reused, and while a slider moves only every second pixel is drawn each way
+
+How much noise has gone (`noise_step`): at 4096 places the difference of two pixels, two apart, is added up in two halves, one frame to
+each in turn. What the halves do not agree on is noise, which gives that of the whole; it is compared with the noise of one frame, from
+the first two. Differences of pixels are used so that flickering lamps and thin cloud do not count.
+
+Focus assist (`ls_focus`, `Focus.java`): measures each JPEG of the live view. For stars, up to 24 bright points that stand alone are
+taken; the size is the middle one of their half-flux diameters (twice the mean distance of the light from its centre). For a scene it is
+the mean square of the gradients above the noise in the middle half of the picture, over its brightness.
 
 It uses about 20 MB of memory, and falls back to 8×8 binning when there is less.
 
@@ -87,6 +96,8 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
 * `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
   nebula's brightness are compared with the truth (run by `run.sh`)
+* `tests/focus.py`: simulated stars and a page, from blurred to sharp and back: the focus numbers must be best where the picture is
+  sharpest (run by `run.sh`)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
   saving, the three modes, Wi-Fi (the page is really fetched over HTTP), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
 
@@ -124,6 +135,11 @@ and `Web.java` serves `assets/web/index.html` and the picture on port 8080. Pict
 a quarter of the time. It gives out the picture and `ST*.JPG`, `ST*.FIT` and `LOG.TXT` of `LIVESTK`, nothing else, and has no way to operate the
 camera. `Qr.java` makes the QR codes. The order of steps follows [PMCADemo](https://github.com/ma1co/PMCADemo). Name and password are not
 written to `LOG.TXT`.
+* The Wi-Fi of 0.8 brought the page to a phone, and its text kept up, but **the picture of the stack did not**. When a frame takes longer to
+  work off than to shoot, the making of the browser's picture was put back to the end of the queue with every new frame and never had its
+  turn; that is the likely cause (the simulated camera shows the same, the real one's log has not been seen). 0.9 makes it between two
+  frames; `busyWeb` in `tests/app.sh` checks it. The page also gives up a download that is stuck after 20 seconds
 
-Not known yet: whether the Wi-Fi works on the camera and what it costs (`wifi` and `web` lines of `LOG.TXT`), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
+Not known yet: what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
+reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
 heat and battery life in continuous shooting.

@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Two background threads: one waits for the shots to appear on the card, the other owns the native engine.
@@ -23,6 +24,8 @@ final class Engine {
         void onFrame(int result, int[] info, int ms, int totalMs);
         /** the live view gave no pictures */
         void onNoLive();
+        /** Native.F_* of a live-view picture, and the part of it that was looked at, which is the listener's to recycle */
+        void onFocus(int[] found, Bitmap spot);
         void onImage();
         void onDark(int done, int total, boolean ok);
         void onMessage(String text);
@@ -39,7 +42,7 @@ final class Engine {
     /** drawn by the UI thread, written by the engine thread: hold the bitmap's lock */
     final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
     /** of that picture, before the levels; the same lock */
-    final int[] histogram = new int[3 * Native.BINS];
+    final int[] histogram = new int[Native.HISTS * Native.BINS];
 
     private volatile int generation, pending;
     private volatile boolean fast, clip = true;
@@ -201,9 +204,10 @@ final class Engine {
         if (talk) Card.log("> render");
         boolean skip = pending > 1 && t2 - drawn < 12000;                // behind: count the next frame first, draw later
         if (!skip) { renderNow(); drawn = SystemClock.uptimeMillis(); }
+        webNow();
         int[] in = info();
         Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
-                + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " hot " + in[13]
+                + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " noise /" + in[Native.I_QUIET10] / 10f + " hot " + in[13]
                 + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms");
     }
 
@@ -279,12 +283,29 @@ final class Engine {
     void startLive(final Cam cam, final int width, final int exposureMs) {
         liveWanted = liveOpen = true;
         work.post(new Runnable() { public void run() {
-            liveCam = cam;
-            liveWidth = width;
-            liveMs = Math.max(1, exposureMs);
-            work.removeCallbacks(liveStep);
+            takeLive(cam, width, exposureMs);
+            liveLog = 0;
             liveStep.run();
         } });
+    }
+
+    /** reads the live view to measure its focus; ended by stopLive(), or by a stack that takes over */
+    void startFocus(final Cam cam, final int width, final int exposureMs) {
+        liveWanted = liveOpen = true;
+        work.post(new Runnable() { public void run() {
+            takeLive(cam, width, exposureMs);
+            focusLast = SystemClock.uptimeMillis();
+            focusStep.run();
+        } });
+    }
+
+    private void takeLive(Cam cam, int width, int exposureMs) {
+        work.removeCallbacks(liveStep);
+        work.removeCallbacks(focusStep);
+        if (live != null && width != liveWidth) { live.close(); live = null; }
+        liveCam = cam;
+        liveWidth = width;
+        liveMs = Math.max(1, exposureMs);
     }
 
     void stopLive() { liveWanted = false; }
@@ -305,16 +326,7 @@ final class Engine {
     private final Runnable liveStep = new Runnable() { public void run() {
         try {
             if (!liveWanted || !ready) { closeLive(); return; }
-            if (live == null) {
-                live = new Live(liveMs);
-                liveLog = 0;
-                if (!live.open(liveCam.ex(), liveWidth, wanted)) {
-                    boolean failed = liveWanted;
-                    closeLive();
-                    if (failed) noLive();
-                    return;
-                }
-            }
+            if (!openLive()) return;
             long t0 = SystemClock.uptimeMillis(), last = t0;
             int n = 0, r = Native.OK;
             while (liveWanted && n < Native.LIVE_MAX && (n == 0 || SystemClock.uptimeMillis() - t0 < 900)) {
@@ -326,10 +338,7 @@ final class Engine {
                     continue;
                 }
                 last = SystemClock.uptimeMillis();
-                int need = b.getWidth() * b.getHeight() * 4;
-                if (livePixels == null || livePixels.capacity() < need) livePixels = ByteBuffer.allocateDirect(need).order(ByteOrder.nativeOrder());
-                livePixels.clear();
-                b.copyPixelsToBuffer(livePixels);
+                copyLive(b);
                 r = Native.liveAdd(livePixels, b.getWidth(), b.getHeight());
                 b.recycle();
                 if (r != Native.OK) break;
@@ -345,8 +354,9 @@ final class Engine {
                 int[] in = info();
                 boolean draw = !hidden && ((in[Native.I_FRAMES] <= 3 * Native.LIVE_MAX || t2 - drawn > 2L * renderMs) && t2 - changed > 500);      // most of the time is for the light
                 if (draw) { renderNow(); drawn = SystemClock.uptimeMillis(); renderMs = drawn - t2; }
+                webNow();
                 if (liveLog < 8 || liveLog % 30 == 0) Card.log("live " + n + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4] + " d " + in[5] + "," + in[6]
-                        + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " | pictures " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (draw ? renderMs : 0) + " ms, read " + live.readMs + " decode " + live.decodeMs + " in all, jpeg " + live.bytes + ", asked " + live.asked + " new " + live.fresh + (liveLog < 3 ? Diag.memory() : ""));
+                        + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " noise /" + in[Native.I_QUIET10] / 10f + " | pictures " + (t1 - t0) + " stack " + (t2 - t1) + " render " + (draw ? renderMs : 0) + " ms, read " + live.readMs + " decode " + live.decodeMs + " in all, jpeg " + live.bytes + ", asked " + live.asked + " new " + live.fresh + (liveLog < 3 ? Diag.memory() : ""));
                 liveLog++;
             } else if (r != Native.OK) { Card.log("live: add " + r); liveWanted = false; frame(r, 0); closeLive(); return; }
             if (!liveWanted) { if (!hidden) renderNow(); closeLive(); return; }
@@ -354,6 +364,48 @@ final class Engine {
         } catch (Throwable t) { Card.logNow("live: " + t); liveWanted = false; closeLive(); noLive(); }
     } };
     private long renderMs;
+
+    private boolean openLive() {
+        if (live != null) return true;
+        live = new Live(liveMs);
+        if (live.open(liveCam.ex(), liveWidth, wanted)) return true;
+        boolean failed = liveWanted;
+        closeLive();
+        if (failed) noLive();
+        return false;
+    }
+
+    private void copyLive(Bitmap b) {
+        int need = b.getWidth() * b.getHeight() * 4;
+        if (livePixels == null || livePixels.capacity() < need) livePixels = ByteBuffer.allocateDirect(need).order(ByteOrder.nativeOrder());
+        livePixels.clear();
+        b.copyPixelsToBuffer(livePixels);
+    }
+
+    static final int SPOT = 28;            // pixels of the live view across the part that is shown enlarged
+    private long focusLast;
+    private int focusLog;
+    private final Runnable focusStep = new Runnable() { public void run() {
+        try {
+            if (!liveWanted || !ready) { closeLive(); return; }
+            if (!openLive()) return;
+            Bitmap b = live.next();
+            if (b == null) {
+                if (live.broken() || SystemClock.uptimeMillis() - focusLast > 8000 + 3 * liveMs) { Card.logNow("focus: pictures stopped"); liveWanted = false; closeLive(); noLive(); return; }
+                work.postDelayed(this, 10);
+                return;
+            }
+            focusLast = SystemClock.uptimeMillis();
+            copyLive(b);
+            final int[] f = new int[Native.F_COUNT];
+            int r = Native.focus(livePixels, b.getWidth(), b.getHeight(), f), w = b.getWidth(), hh = b.getHeight();
+            final Bitmap spot = Bitmap.createBitmap(b, Math.max(0, Math.min(w - SPOT, f[Native.F_X] - SPOT / 2)), Math.max(0, Math.min(hh - SPOT, f[Native.F_Y] - SPOT / 2)), SPOT, SPOT);
+            b.recycle();
+            if (focusLog++ < 6 || focusLog % 60 == 0) Card.log("focus: " + r + " stars " + f[0] + " size/100 " + f[1] + " at " + f[2] + "," + f[3] + " sharp " + f[4] + " of " + w + "x" + hh + " in " + (SystemClock.uptimeMillis() - focusLast) + " ms, magnifier " + liveCam.magnifierText());
+            ui.post(new Runnable() { public void run() { listener.onFocus(f, spot); } });
+            work.post(this);
+        } catch (Throwable t) { Card.logNow("focus: " + t); liveWanted = false; closeLive(); noLive(); }
+    } };
 
     private void closeLive() {
         if (live != null) live.close();
@@ -434,11 +486,11 @@ final class Engine {
     // ---- for browsers on the Wi-Fi
 
     private volatile boolean web;
-    private volatile int content, webNumber;                 // content: goes up with everything that changes the picture
-    private volatile long webAsked = -1000000;
+    private volatile int content, webNumber, webFrames;      // content: goes up with everything that changes the picture
+    private volatile long webAsked = -1000000, webMade, webCost;
     private volatile byte[] webJpeg;
     private int webOf = -1, webCount;
-    private long webMade, webCost;
+    private final AtomicBoolean webQueued = new AtomicBoolean();
 
     void setWeb(boolean on) {
         web = on;
@@ -446,6 +498,9 @@ final class Engine {
     }
 
     byte[] webJpeg() { return webJpeg; }
+    /** of the picture there is: how many frames are in it, and how many seconds it is old */
+    int webFrames() { return webFrames; }
+    int webAge() { return (int) ((SystemClock.uptimeMillis() - webMade) / 1000); }
 
     /** the number of the picture there is; somebody is looking, so newer ones are made. Any thread */
     int webPicture() {
@@ -455,27 +510,34 @@ final class Engine {
     }
 
     /** at most a quarter of the time goes into these, and none when nobody looks */
-    private void webSoon() {
-        if (!web || SystemClock.uptimeMillis() - webAsked > 12000) return;
-        work.removeCallbacks(webMake);
-        work.postDelayed(webMake, Math.max(0, webMade + Math.max(2000, 4 * webCost) - SystemClock.uptimeMillis()));
-    }
+    private boolean webWanted() { return web && SystemClock.uptimeMillis() - webAsked < 12000; }
+    private long webWait() { return Math.max(0, webMade + Math.max(2000, 4 * webCost) - SystemClock.uptimeMillis()); }
+
+    /** for when nothing else is going on. What is queued stays where it is: put back to the end each time, it never had its turn while frames kept coming */
+    private void webSoon() { if (webWanted() && webQueued.compareAndSet(false, true)) work.postDelayed(webMake, webWait()); }
 
     private final Runnable webMake = new Runnable() { public void run() {
+        webQueued.set(false);
+        if (webWait() > 0) webSoon(); else webNow();
+    } };
+
+    /** between two frames, however many are waiting */
+    private void webNow() {
         int c = content;
-        if (!web || !ready || webOf == c) return;
+        if (!webWanted() || !ready || webOf == c || webWait() > 0) return;
         int[] in = info();
         if (in[Native.I_FRAMES] == 0) { webOf = c; webJpeg = null; webNumber = 0; return; }
         long t = SystemClock.uptimeMillis();
         ByteArrayOutputStream o = new ByteArrayOutputStream(300000);
-        if (!jpeg(o, 88, in[Native.I_W], in[Native.I_H])) return;
+        if (!jpeg(o, 88, in[Native.I_W], in[Native.I_H])) { webCost = 5000; webMade = t; return; }
         webJpeg = o.toByteArray();
         webOf = c;
+        webFrames = in[Native.I_FRAMES];
         webNumber = ++webCount;
         webMade = SystemClock.uptimeMillis();
         webCost = webMade - t;
-        if (webCount < 4 || webCount % 50 == 0) Card.log("web: picture " + webCount + ", " + webJpeg.length + " bytes in " + webCost + " ms");
-    } };
+        if (webCount < 4 || webCount % 50 == 0) Card.log("web: picture " + webCount + " of " + webFrames + " frames, " + webJpeg.length + " bytes in " + webCost + " ms");
+    }
 
     void quit() {
         generation++;
