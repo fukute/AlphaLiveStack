@@ -50,7 +50,7 @@ For Linux, or to set things up by hand, see the [developer notes](docs/en/DEVELO
 
 1. Set the camera's USB connection to MTP, connect it, and close Photos and Image Capture
 2. Check that the camera is seen: `tools/install_camera.sh info`
-3. Install: `tools/install_camera.sh` (`SUDO=1 tools/install_camera.sh` if USB cannot be opened)
+3. Install: `tools/install_camera.sh` (macOS needs administrator rights to open the USB device, so both commands ask for your Mac's password)
 4. On the camera: MENU → Application → Application List → **Live Stack**
 
 This runs [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE), downloaded into `out/pmca`. The firmware is not modified. Remove

@@ -49,7 +49,7 @@ Linux や、手で用意する方法は[開発者向けメモ](docs/DEVELOPMENT.
 
 1. カメラの USB 接続を「MTP」にして Mac につなぎ、写真・イメージキャプチャを閉じます
 2. `tools/install_camera.sh info` でカメラが見えることを確かめます
-3. `tools/install_camera.sh` で入ります（USB を開けないときは `SUDO=1 tools/install_camera.sh`）
+3. `tools/install_camera.sh` で入ります（macOS では USB を開くために管理者権限が要るので、`info` でもここでも Mac のパスワードを聞かれます）
 4. カメラの MENU → アプリケーション → アプリケーション一覧 → **Live Stack**
 
 中では [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) を使っています（`out/pmca` に取得します）。
