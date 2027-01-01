@@ -34,7 +34,18 @@ sudo apt install openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign
 NDK の ndk-build や Gradle は使いません。いまの NDK は Android 2.3 と armeabi（VFP なし）に対応していないので、clang で
 直接コンパイルし、C ライブラリは名前だけの代用品（`jni/libcstub.c`）にリンクします。使う関数は 9 個だけです。
 
-文字を増やしたら `python3 tools/dev/assets.py`（Linux、VL ゴシックと fonttools・pillow・numpy が必要）でフォントを作り直します。
+## 画面の言語
+
+文言は `assets/lang/<言語コード>.txt` にあります（`キー=文言`、UTF-8）。`en.txt` を写して訳し、`it.txt` のように置けば、メニューの
+「言語 / Language」に加わり、カメラがその言語のときは自動で選ばれます。Java の変更は要りません。
+
+* `%d` `%s` は数や文字が入る所で、順番と種類を `en.txt` と同じにする。`%%` は「%」
+* 足りない文言は英語で出る
+* `tests/app.sh` が、文言の過不足、`%` の並び、フォントにない文字、画面からのはみ出しと重なりを全言語で調べ、画面を
+  `out/screen_menu_<言語>.png` などに書き出す
+* フォントは、使う文字だけを抜き出した VL ゴシック。ラテン文字（アクセント付きを含む）は入っている。日本語の文言に新しい漢字を
+  使ったら `python3 tools/dev/assets.py`（Linux、VL ゴシックと fonttools・pillow・numpy が必要）で作り直す。
+  中国語・韓国語・キリル文字などは、VL ゴシックにない文字があれば別のフォントが必要
 
 ## 処理の流れ
 

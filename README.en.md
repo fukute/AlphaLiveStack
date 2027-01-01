@@ -25,7 +25,11 @@ No computer or phone is needed while shooting.
 | Saving | Linear FITS (16-bit RGB) and JPEG; shots are taken as RAW+JPEG and all stay on the card (about 20 MB each) |
 | Stacking RAWs on the card | Stacks ARW files shot earlier: a way to try the app in daylight |
 
-The app's screens are in Japanese only. The stack is 1060×708, from 4×4 binned pixels.
+The screens are in English, Japanese, German, French and Spanish. They follow the camera's language (English when the app
+does not have it), and "言語 / Language" in the menu picks one. No native speaker has checked the German, French and Spanish
+yet. To correct a text or add a language, see [docs/en/DEVELOPMENT.md](docs/en/DEVELOPMENT.md#languages).
+
+The stack is 1060×708, from 4×4 binned pixels.
 
 ## Requirements
 

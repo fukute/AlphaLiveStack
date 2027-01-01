@@ -57,7 +57,7 @@ final class Engine {
                 bin = binning;
                 ready = Native.init(bin) == Native.OK;
             } catch (Throwable t) { Card.log("engine: " + t); }
-            if (!ready) say("画像処理エンジンを読み込めません");
+            if (!ready) say(Text.get("msg.engine"));
         } });
     }
 
@@ -93,7 +93,7 @@ final class Engine {
         find.post(new Runnable() { public void run() {
             waitUntilStored(n, gen);
             final File f = gen == generation ? waitForFile(gen) : null;
-            if (f == null) { addPending(-1); if (gen == generation) say("撮影したRAWがカードに見つかりません"); return; }
+            if (f == null) { addPending(-1); if (gen == generation) say(Text.get("msg.nofile")); return; }
             last = f;
             waitUntilWhole(f, gen);
             process(f, exposureMs, iso, dark, gen);
@@ -144,8 +144,8 @@ final class Engine {
         final int gen = generation;
         find.post(new Runnable() { public void run() {
             List<File> l = Card.newestRaws(count);
-            if (l.isEmpty()) { say("カードにRAW(.ARW)がありません"); return; }
-            say(l.size() + "枚を合成します");
+            if (l.isEmpty()) { say(Text.get("msg.noraw")); return; }
+            say(Text.get("msg.replay", l.size()));
             for (File f : l) { addPending(1); process(f, exposureMs, iso, false, gen); }
         } });
     }
@@ -162,7 +162,7 @@ final class Engine {
         long t0 = SystemClock.uptimeMillis();
         if (bin == 4 && info()[Native.I_FRAMES] == 0) {                  // about 20 MB for a whole α7S frame
             int kb = Diag.availableKb();
-            if (kb >= 0 && kb < 26000) { bin = 8; Native.init(8); say("メモリが少ないため軽量で処理します"); Card.log("engine: only " + kb + " KB available"); }
+            if (kb >= 0 && kb < 26000) { bin = 8; Native.init(8); say(Text.get("msg.lowmemory")); Card.log("engine: only " + kb + " KB available"); }
         }
         int r = Native.E_SHORT;
         boolean talk = seen++ < 3;                                       // the first frames step by step: this is where a run dies
@@ -269,11 +269,11 @@ final class Engine {
         work.post(new Runnable() { public void run() {
             if (!ready) return;
             int[] in = info();
-            if (in[Native.I_FRAMES] == 0) { if (!quiet) say("保存する画像がありません"); return; }
+            if (in[Native.I_FRAMES] == 0) { if (!quiet) say(Text.get("msg.nothing")); return; }
             File base = Card.nextResult();
             int r = Native.saveFits(base.getPath() + ".FIT", totalMs, lastIso);
             boolean jpg = saveJpeg(new File(base.getPath() + ".JPG"), in[Native.I_W], in[Native.I_H]);
-            say(r == Native.OK ? base.getName() + (jpg ? " (FITS+JPEG) を保存しました" : " (FITS) を保存しました") : "保存できませんでした");
+            say(r == Native.OK ? Text.get("msg.saved", base.getName() + (jpg ? " (FITS+JPEG)" : " (FITS)")) : Text.get("msg.notsaved"));
         } });
     }
 

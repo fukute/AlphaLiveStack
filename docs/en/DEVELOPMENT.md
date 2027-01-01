@@ -35,8 +35,19 @@ Neither ndk-build nor Gradle is used. Today's NDK no longer supports Android 2.3
 compiled with clang directly and linked against a stand-in for the C library that only has the names (`jni/libcstub.c`). It
 calls nine functions.
 
-After adding characters to the app's texts, remake the font with `python3 tools/dev/assets.py` (Linux, with VL Gothic,
-fonttools, pillow and numpy).
+## Languages
+
+The texts are in `assets/lang/<language code>.txt` (`key=text`, UTF-8). Copy `en.txt`, translate it and save it as, say,
+`it.txt`: the language then appears under "言語 / Language" in the menu and is chosen by itself when the camera is set to it.
+No Java needs changing.
+
+* `%d` and `%s` stand for numbers and words: keep their kinds and order as in `en.txt`. `%%` is a percent sign
+* A missing text is shown in English
+* `tests/app.sh` checks every language for missing or unknown texts, the order of the `%` places, characters the font lacks,
+  and lines that overlap or leave the screen. It writes the screens to `out/screen_menu_<language>.png` and so on
+* The font is VL Gothic cut down to the characters in use. Latin letters, accented ones included, are in it. After using new
+  kanji, remake it with `python3 tools/dev/assets.py` (Linux, with VL Gothic, fonttools, pillow and numpy). Chinese, Korean,
+  Cyrillic and others need another font where VL Gothic lacks the characters
 
 ## Processing
 

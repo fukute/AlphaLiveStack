@@ -39,6 +39,13 @@ final class Osd extends View {
         c.drawText(s, x, y, text);
     }
 
+    /** the size at which a line fits into a width: long lines shrink instead of running off the screen */
+    private float fit(String s, float size, float width) {
+        text.setTextSize(size);
+        float w = text.measureText(s);
+        return w <= width ? size : size * width / w;
+    }
+
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w == 0) return;
@@ -53,8 +60,9 @@ final class Osd extends View {
             fill.setColor(0xb0000000);
             c.drawRect(0, 0, 640, 27, fill);
             c.drawRect(0, 453, 640, 480, fill);
-            say(c, top, 10, 20, 17, Color.WHITE, Paint.Align.LEFT);
-            say(c, bottom, 10, 473, 17, quality == 2 ? 0xffff9060 : quality == 1 ? 0xffa0e0a0 : Color.WHITE, Paint.Align.LEFT);
+            say(c, top, 10, 20, fit(top, 17, 618), Color.WHITE, Paint.Align.LEFT);
+            text.setTextSize(15);
+            say(c, bottom, 10, 473, fit(bottom, 17, 608 - text.measureText(hint)), quality == 2 ? 0xffff9060 : quality == 1 ? 0xffa0e0a0 : Color.WHITE, Paint.Align.LEFT);
             say(c, hint, 630, 473, 15, 0xffb0b0b0, Paint.Align.RIGHT);
             if (progress >= 0) {
                 fill.setColor(ink(0xff60a0ff));
@@ -63,11 +71,12 @@ final class Osd extends View {
         }
         if (centre.length() > 0 && menu == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
         if (message.length() > 0) {
-            text.setTextSize(19);
-            float tw = text.measureText(message);
+            float size = fit(message, 19, 606), tw;
+            text.setTextSize(size);
+            tw = text.measureText(message);
             fill.setColor(0xd0000000);
             c.drawRect(320 - tw / 2 - 14, 402, 320 + tw / 2 + 14, 436, fill);
-            say(c, message, 320, 426, 19, 0xffffe080, Paint.Align.CENTER);
+            say(c, message, 320, 426, size, 0xffffe080, Paint.Align.CENTER);
         }
         if (menu != null) drawMenu(c);
         c.restore();
@@ -84,6 +93,6 @@ final class Osd extends View {
             String v = menu[i].value;
             say(c, i == menuAt && v.length() > 0 && !v.startsWith("[") ? "< " + v + " >" : v, 628, y, 17, 0xffffe080, Paint.Align.RIGHT);
         }
-        say(c, "上下:選択  左右:変更  中央:決定  MENU:閉じる", 628, 440, 14, 0xffb0b0b0, Paint.Align.RIGHT);
+        say(c, Text.get("menu.help"), 628, 440, fit(Text.get("menu.help"), 14, 320), 0xffb0b0b0, Paint.Align.RIGHT);
     }
 }

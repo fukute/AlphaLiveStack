@@ -3,7 +3,7 @@ package com.junkski.livestack;
 import java.util.Comparator;
 import java.util.Locale;
 
-/** DCF names and exposure arithmetic: no Android in here, so it is tested on a computer. */
+/** DCF names and exposure arithmetic. */
 final class Names {
     private Names() {}
 
@@ -43,8 +43,7 @@ final class Names {
     /** identifies the settings a master dark belongs to */
     static int darkTag(int exposureMs, int iso, int bin) { return ((exposureMs / 10) * 4099 + iso / 50 + bin * 1000003) & 0xffffff; }
 
-    static String time(int seconds) {
-        return seconds < 60 ? seconds + "秒" : seconds < 3600 ? seconds / 60 + "分" + (seconds % 60 < 10 ? "0" : "") + seconds % 60 + "秒"
-                : seconds / 3600 + "時間" + seconds / 60 % 60 + "分";
+    static String time(int s) {
+        return s < 60 ? Text.get("time.s", s) : s < 3600 ? Text.get("time.m", s / 60, s % 60) : Text.get("time.h", s / 3600, s / 60 % 60);
     }
 }

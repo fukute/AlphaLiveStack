@@ -210,7 +210,7 @@ final class Cam {
 
     void magnifierOff() { if (magIndex >= 0) { magIndex = -1; applyMagnifier(); } }
     boolean magnified() { return magIndex >= 0; }
-    String magnifierText() { return magIndex < 0 ? "" : "拡大 " + (magIndex + 1) + "/" + mags.size(); }
+    String magnifierText() { return magIndex < 0 ? "" : Text.get("magnified", magIndex + 1, mags.size()); }
 
     void pan(int dx, int dy) {
         panX = Math.max(-1000, Math.min(1000, panX + dx * 80));
