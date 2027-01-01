@@ -13,6 +13,7 @@ finish() {
   # addresses in CRASH.TXT -> places in the source, as long as this is the build that is on the camera
   if [ -f "$D/CRASH.TXT" ] && [ -f out/native/liblivestack.sym.so ]; then cp out/native/liblivestack.sym.so out/camera/latest/; fi
   echo; echo "== end of LOG.TXT"; tail -n 25 "$D/LOG.TXT" 2>/dev/null || echo "(no LOG.TXT)"
+  if [ -f "$D/LOGCAT-LIVE.TXT" ]; then echo "== the last the camera said"; tail -n 40 "$D/LOGCAT-LIVE.TXT"; fi
   if [ -f "$D/CRASH.TXT" ]; then echo "== CRASH.TXT"; cat "$D/CRASH.TXT"; fi
   echo; echo "saved in $PWD/out/camera/latest:"; ls out/camera/latest
 }

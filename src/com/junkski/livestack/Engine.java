@@ -39,8 +39,8 @@ final class Engine {
     private File last;                    // find thread only
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
     private int totalMs, lastIso, darkCount, bin, seen;
-    private volatile int stored;          // shots the camera has reported as saved, since markNewest
-    private int expected;                 // find thread only
+    private volatile int shot, storedShot;      // counts shots taken, and the last of them the camera reported as saved
+    private volatile boolean reports;     // whether it reports that at all
 
     Engine(Listener l, final int binning) {
         listener = l;
@@ -70,7 +70,7 @@ final class Engine {
     }
 
     /** the camera says a shot is on the card */
-    synchronized void stored(int status, String folder, String file) { stored++; Card.log("camera: stored " + folder + "/" + file + " status " + status); }
+    void stored(int status, String folder, String file) { reports = true; storedShot = shot; Card.log("camera: stored " + folder + "/" + file + " status " + status); }
 
     private void say(final String s) { Card.log("ui: " + s); ui.post(new Runnable() { public void run() { listener.onMessage(s); } }); }
     private synchronized void addPending(int v) { pending += v; }
@@ -80,7 +80,6 @@ final class Engine {
     /** remembers the newest RAW on the card, then runs {@code then} on the UI thread: shots are looked for from there */
     void markNewest(final Runnable then) { find.post(new Runnable() { public void run() {
         last = Card.newest();
-        stored = expected = 0;
         Card.log("finder: newest is " + last);
         ui.post(then);
     } }); }
@@ -88,13 +87,14 @@ final class Engine {
     /** one shot was taken: wait for its file and stack it (or add it to the dark) */
     void expect(final int exposureMs, final int iso, final boolean dark) {
         final int gen = generation;
+        final int n = shot;
         addPending(1);
         find.post(new Runnable() { public void run() {
-            expected++;
+            waitUntilStored(n, gen);
             final File f = gen == generation ? waitForFile(gen) : null;
             if (f == null) { addPending(-1); if (gen == generation) say("撮影したRAWがカードに見つかりません"); return; }
             last = f;
-            waitUntilStored(f, gen);
+            waitUntilWhole(f, gen);
             process(f, exposureMs, iso, dark, gen);
         } });
     }
@@ -115,12 +115,20 @@ final class Engine {
         return null;
     }
 
-    /** A file can have its full length before its contents: wait for the camera's word, or a while when it never gives one */
-    private void waitUntilStored(File f, int gen) {
+    /** call before each shot */
+    void shooting() { shot++; }
+
+    /** the card is left alone while the camera writes to it: wait for its word, or a while when it gives none */
+    private void waitUntilStored(int n, int gen) {
         long start = SystemClock.uptimeMillis();
-        while (gen == generation && stored < expected && SystemClock.uptimeMillis() - start < (stored > 0 ? 5000 : 2000)) SystemClock.sleep(50);
-        Card.log("finder: " + f + " " + f.length() + " bytes, waited " + (SystemClock.uptimeMillis() - start) + " ms, stored " + stored + "/" + expected);
-        synchronized (this) { if (stored > 0 && stored < expected) stored = expected; }      // one was never reported: do not wait for it again
+        while (gen == generation && storedShot < n && SystemClock.uptimeMillis() - start < (reports ? 6000 : 3000)) SystemClock.sleep(50);
+    }
+
+    /** RAW and JPEG come one after the other, and a length can be there before the contents */
+    private void waitUntilWhole(File f, int gen) {
+        long start = SystemClock.uptimeMillis(), n = -1, now;
+        while (gen == generation && (now = f.length()) != n && SystemClock.uptimeMillis() - start < 15000) { n = now; SystemClock.sleep(200); }
+        Card.log("finder: " + f + " " + n + " bytes, waited " + (SystemClock.uptimeMillis() - start) + " ms");
     }
 
     private static boolean newer(File a, File b) {

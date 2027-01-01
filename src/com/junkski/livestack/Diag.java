@@ -35,6 +35,20 @@ final class Diag {
         finally { if (r != null) try { r.close(); } catch (Exception e) { /* read only */ } }
     }
 
+    /** true when the last thing the run before this one did was to take a shot: the camera itself restarted */
+    static boolean diedShooting() {
+        try {
+            File f = new File(Card.dir(), "LOG.TXT");
+            RandomAccessFile r = new RandomAccessFile(f, "r");
+            byte[] b = new byte[(int) Math.min(700, r.length())];
+            r.seek(r.length() - b.length);
+            r.readFully(b);
+            r.close();
+            String s = new String(b, "UTF-8");
+            return s.lastIndexOf(" shoot: ") > Math.max(s.lastIndexOf(" frame "), s.lastIndexOf(" key trash"));
+        } catch (Throwable t) { return false; }
+    }
+
     static void catchExceptions() {
         final Thread.UncaughtExceptionHandler system = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {

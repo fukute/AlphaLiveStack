@@ -23,7 +23,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     // menu rows
     private static final int M_START = 0, M_STRETCH = 1, M_BLACK = 2, M_SAT = 3, M_RED = 4, M_BLUE = 5, M_BG = 6, M_NR = 7, M_CLIP = 8,
-            M_FAST = 9, M_LIGHT = 10, M_SILENT = 11, M_INTERVAL = 12, M_NIGHT = 13, M_DEPTH = 14, M_DARK = 15, M_SAVE = 16, M_REPLAY = 17, M_EXIT = 18, M_COUNT = 19;
+            M_FAST = 9, M_LIGHT = 10, M_FORMAT = 11, M_SILENT = 12, M_INTERVAL = 13, M_NIGHT = 14, M_DEPTH = 15, M_DARK = 16, M_SAVE = 17, M_REPLAY = 18, M_EXIT = 19, M_COUNT = 20;
 
     private final Handler h = new Handler();
     private Engine engine;
@@ -35,11 +35,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private boolean surface, menuOpen, resumed;
 
     private final int[] view = { 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 1 };      // Native.P_*
-    private boolean clip, fast, silent, light;
+    private boolean clip, fast, silent, light, rawOnly;
     private int interval, replay;
 
     // shooting loop
-    private boolean shooting, exposing, everStacked;
+    private boolean shooting, exposing, everStacked, between;      // between: a shot is over, the next has not begun
+    private long earliest;
     private int failures, darkShots, stackedMs;
     private long shotAt;
     private int[] info = new int[Native.I_COUNT];
@@ -50,8 +51,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         super.onCreate(b);
         Card.uiThread();
         Diag.catchExceptions();
-        boolean bad = Diag.endedBadly();
-        Card.log("---- AlphaLiveStack 0.2, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
+        boolean bad = Diag.endedBadly(), shot = bad && Diag.diedShooting();
+        Card.log("---- AlphaLiveStack 0.3, heap " + (Runtime.getRuntime().maxMemory() >> 10) + " KB, api " + android.os.Build.VERSION.SDK);
         Card.updateFree();
         Diag.report(bad);
         prefs = getPreferences(MODE_PRIVATE);
@@ -65,6 +66,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         replay = prefs.getInt("replay", 0) % REPLAYS.length;
 
         light = prefs.getBoolean("light", false);
+        rawOnly = prefs.getBoolean("rawonly", false);
+        if (shot && (silent || rawOnly)) {                     // the camera restarted during a shot: the plainest way of shooting next
+            silent = rawOnly = false;
+            prefs.edit().putBoolean("silent", false).putBoolean("rawonly", false).commit();
+            Card.log("the camera restarted while shooting: silent shooting and RAW alone are off now");
+        }
 
         engine = new Engine(this, light ? 8 : 4);
         engine.setOptions(fast, clip);
@@ -77,7 +84,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         osd = new Osd(this, engine);
         f.addView(osd);
         setContentView(f);
-        if (bad) message("前回は途中で終了しました。記録: LIVESTK/LOG.TXT");
+        if (bad) message(shot ? "前回は撮影中に再起動。安全な撮影設定にしました" : "前回は途中で終了しました。記録: LIVESTK/LOG.TXT");
     }
 
     @Override protected void onResume() {
@@ -90,10 +97,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         sendBroadcast(i);
         powerOff(false);
         cam = new Cam(this);
-        if (cam.open()) cam.configure(silent); else { cam = null; message("カメラを開けません（カード内RAWの合成のみ使えます）"); }
+        if (cam.open()) cam.configure(silent, rawOnly); else { cam = null; message("カメラを開けません（カード内RAWの合成のみ使えます）"); }
         holder.addCallback(this);
         if (surface && cam != null) cam.startPreview(holder);
-        highDepth(view[Native.P_DEPTH4] == 0 && state != LIVE);
+        if (view[Native.P_DEPTH4] == 0) highDepth(state != LIVE);
         h.post(tick);
         refresh();
     }
@@ -107,13 +114,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         holder.removeCallback(this);
         if (cam != null) { cam.close(); cam = null; }
         h.removeCallbacksAndMessages(null);
-        highDepth(false);
+        if (high) highDepth(false);
         powerOff(true);
         SharedPreferences.Editor e = prefs.edit();
         String[] keys = { "stretch", "black", "sat", "red", "blue", "bg", "nr" };
         for (int i = 0; i < keys.length; i++) e.putInt(keys[i], view[i]);
         e.putInt("night", view[Native.P_NIGHT]).putBoolean("clip", clip).putBoolean("fast", fast).putBoolean("silent", silent)
-                .putInt("interval", interval).putInt("replay", replay).putBoolean("light", light).commit();
+                .putInt("interval", interval).putInt("replay", replay).putBoolean("light", light).putBoolean("rawonly", rawOnly).commit();
         Card.logNow(Diag.CLOSED);
     }
 
@@ -126,7 +133,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     /** RGBA8888 instead of RGBA4444 for the app's layer; Sony's own switch */
+    private boolean high;
     private void highDepth(boolean on) {
+        if (on == high) return;                                // not touched unless the user asks for it
+        high = on;
         try {
             com.sony.scalar.sysutil.didep.Gpelibrary.changeFrameBufferPixel(on
                     ? com.sony.scalar.sysutil.didep.Gpelibrary.GS_FRAMEBUFFER_TYPE.ABGR8888
@@ -193,6 +203,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         shooting = false;
         h.removeCallbacks(next);
         h.removeCallbacks(watchdog);
+        between = false;
         if (exposing) { exposing = false; if (cam != null) cam.endShot(); }
     }
 
@@ -201,10 +212,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void shootNow() {
         h.removeCallbacks(next);
         if (!shooting || exposing || !resumed || cam == null) return;
+        between = false;
         if (engine.pending() >= MAX_PENDING) { h.postDelayed(next, 300); return; }    // the card or the engine is behind
         long free = Card.freeMb();
         if (free >= 0 && free < MIN_FREE_MB) { stopShooting(); message("カードの空きが少ないため停止しました"); refresh(); return; }
-        Card.log("shoot: " + cam.shutterText() + " iso " + cam.iso() + (state == DARK ? " dark" : ""));
+        engine.shooting();
+        Card.logNow("shoot: " + cam.shutterText() + " iso " + cam.iso() + (state == DARK ? " dark" : ""));
         if (!cam.shoot()) { failed(); return; }
         exposing = true;
         shotAt = SystemClock.uptimeMillis();
@@ -237,7 +250,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void shutterDone(int status) {
         Card.log("shoot: shutter " + status + (exposing ? "" : " (not expected)"));
-        if (cam != null) cam.endShot();
         if (!exposing) return;
         exposing = false;
         h.removeCallbacks(watchdog);
@@ -247,11 +259,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (state == DARK && ++darkShots >= Engine.DARK_SHOTS) shooting = false;
         long wait = 100;
         if (state == STACK && interval > 0) wait = Math.max(wait, INTERVALS[interval] * 1000L);
-        if (shooting) h.postDelayed(next, wait);
+        // not before the camera has written this shot: taking the next one earlier made an α7S restart
+        earliest = SystemClock.uptimeMillis() + wait;
+        between = true;
+        if (shooting) h.postDelayed(next, Math.max(wait, 6000));
         refresh();
     }
 
-    public void onStored(int status, String folder, String file) { engine.stored(status, folder, file); }
+    public void onStored(int status, String folder, String file) {
+        engine.stored(status, folder, file);
+        h.post(new Runnable() { public void run() {
+            if (!shooting || !between) return;
+            h.removeCallbacks(next);                            // again for the second file of RAW+JPEG
+            h.postDelayed(next, Math.max(300, earliest - SystemClock.uptimeMillis()));
+        } });
+    }
 
     public void onExposureChanged() { h.post(new Runnable() { public void run() { refresh(); } }); }
 
@@ -304,7 +326,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (state == LIVE) {
             long mb = Card.freeMb();
             osd.top = "ピント合わせ   " + exp + (cam == null ? "" : "   " + cam.magnifierText());
-            osd.bottom = battery + (mb < 0 ? "" : "  残り約" + mb / 13 + "枚");
+            osd.bottom = battery + (mb < 0 ? "" : "  残り約" + mb / (rawOnly ? 13 : 20) + "枚");
             osd.hint = "中央:拡大  シャッター:開始  MENU";
             osd.centre = "";
         } else if (state == DARK) {
@@ -348,6 +370,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         r[M_CLIP] = row("衛星・飛行機の除去", onOff(clip));
         r[M_FAST] = row("RAW読込", fast ? "高速" : "高画質");
         r[M_LIGHT] = row("解像度", light ? "軽量(1/2)" : "標準");
+        r[M_FORMAT] = row("記録形式", rawOnly ? "RAWのみ(注意)" : "RAW+JPEG");
         r[M_SILENT] = row("サイレント撮影", cam != null && !cam.canBeSilent() ? "非対応" : onOff(silent));
         r[M_INTERVAL] = row("撮影間隔", interval == 0 ? "連続" : INTERVALS[interval] + "秒");
         r[M_NIGHT] = row("赤色の夜間表示", onOff(view[Native.P_NIGHT] != 0));
@@ -375,6 +398,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 if (state != LIVE) { message("スタックを終えてから変更してください"); return; }
                 light = !light;
                 engine.setBinning(light ? 8 : 4);
+                refresh();
+                return;
+            case M_FORMAT:
+                if (shooting || exposing) { message("撮影を止めてから変更してください"); return; }
+                rawOnly = !rawOnly;
+                if (cam != null) cam.setRawOnly(rawOnly);
                 refresh();
                 return;
             case M_SILENT: silent = !silent; if (cam != null && !exposing) cam.setSilent(silent); else silent = !silent; refresh(); return;

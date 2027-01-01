@@ -3,6 +3,7 @@ package com.junkski.livestack;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.SystemClock;
+import android.util.Log;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -37,6 +38,7 @@ final class Card {
     static void logNow(String s) { write(SystemClock.uptimeMillis() + " " + s); }
 
     private static synchronized void write(String l) {
+        Log.i("LiveStack", l);                                  // for adb logcat
         try {
             File f = new File(dir(), "LOG.TXT");
             FileWriter w = new FileWriter(f, f.length() < 512 * 1024);

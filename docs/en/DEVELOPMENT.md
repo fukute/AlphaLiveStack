@@ -67,12 +67,19 @@ tests/app.sh     # the whole app on a simulated camera
 
 GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
 
-## What was checked, and what only a camera can tell
+## What the real camera taught us
 
-Checked on computers: what the tests above cover.
+α7S (Android 2.3.7, four ARMv7 cores, 204 MB of memory with about 100 MB free or cached, a 24 MB Java heap per app):
 
-Not known yet:
+* Installing, starting, live view, reading ISO and shutter speed, and writing to the card work
+* With 0.1 and 0.2 the camera itself restarted on shooting (the log stops after `shoot: shutter 0`, no picture was saved). They
+  used `Camera.takePicture` with **RAW alone** and ordered the next shot without waiting for the last one to be saved. Crashes
+  when an app shoots RAW alone are reported for the α6000 and α5000
+  ([Recipe Lab's FAQ](https://github.com/voxivoid/recipe-lab-sony-pmca/blob/main/docs/FAQ.md),
+  [BetterManual #8](https://github.com/obs1dium/BetterManual/issues/8))
+* What 0.3 does about it: it shoots RAW+JPEG, uses `burstableTakePicture` like other camera apps and calls `cancelTakePicture`
+  at once in the callback. It neither shoots again nor reads the card until the camera reports the shot as saved. On the start
+  after a restart during a shot it turns silent shooting and RAW alone off. **Which of these matters has not been established**
 
-* how Sony's API behaves (when the end of a shot is reported, silent shooting, the magnifier, the high colour depth display)
-* time per frame, reading speed of the card, memory available to apps
-* HDMI output, heat and battery life in continuous shooting
+Not known yet: time per frame, whether silent shooting, the magnifier and the high colour depth display work, HDMI output, heat and
+battery life in continuous shooting.

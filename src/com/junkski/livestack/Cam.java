@@ -24,13 +24,15 @@ final class Cam {
 
     private interface Change { void apply(Camera.Parameters p, CameraEx.ParametersModifier m) throws Throwable; }
 
-    private static final String RAW = "raw";
+    /** Some bodies restart when an app takes a shot with RAW alone (seen on the α6000 and α5000), so that is not the default */
+    private static final String RAW = "raw", RAW_JPEG = "rawjpeg";
 
     private CameraEx ex;
     private Camera camera;
     private final Events events;
     private String oldFormat, oldFocus, oldScene, oldDrive;
-    private boolean oldSilent, oldLenr, haveSilent, haveLenr;
+    private boolean oldSilent, oldLenr, haveSilent, haveLenr, haveRawJpeg = true, rawOnly;
+    private int refusals;
     private int oldReview = -1;
     private CameraEx.AutoPictureReviewControl review;
     private volatile int n = 1, d = 1;
@@ -71,7 +73,7 @@ final class Cam {
             try { for (Object o : m.getSupportedPreviewMagnification()) if ((Integer) o > 0) mags.add((Integer) o); } catch (Throwable t) { Card.log("camera: mags? " + t); }
             Card.log("camera: focus " + oldFocus + " scene " + oldScene + " format " + oldFormat + " drive " + oldDrive
                     + " lenr " + haveLenr + "/" + oldLenr + " silent " + haveSilent + "/" + oldSilent + " isos " + isos + " mags " + mags);
-            try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); } catch (Throwable t) { /* log only */ }
+            try { Card.log("camera: formats " + m.getSupportedPictureStorageFormats()); haveRawJpeg = m.getSupportedPictureStorageFormats().contains(RAW_JPEG); } catch (Throwable t) { /* log only */ }
         } catch (Throwable t) { Card.log("camera: read settings: " + t); }
     }
 
@@ -84,13 +86,13 @@ final class Cam {
         } catch (Throwable t) { Card.log("camera: set " + what + ": " + t); }
     }
 
-    /** manual exposure, manual focus, single RAW frames, no long-exposure NR */
-    void configure(final boolean silent) {
+    /** manual exposure, manual focus, single frames with RAW, no long-exposure NR */
+    void configure(final boolean silent, boolean onlyRaw) {
         set("scene", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { p.setSceneMode(CameraEx.ParametersModifier.SCENE_MODE_MANUAL_EXPOSURE); } });
         set("focus", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { p.setFocusMode(CameraEx.ParametersModifier.FOCUS_MODE_MANUAL); } });
         set("drive", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setDriveMode(CameraEx.ParametersModifier.DRIVE_MODE_SINGLE); } });
         set("selftimer", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSelfTimer(0); } });
-        set("raw", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setPictureStorageFormat(RAW); } });
+        setRawOnly(onlyRaw);
         if (haveLenr) set("lenr", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setLongExposureNR(false); } });
         setSilent(silent);
         try {
@@ -114,12 +116,20 @@ final class Cam {
         if (haveSilent) set("silent", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setSilentShutterMode(on); } });
     }
 
+    void setRawOnly(boolean on) {
+        rawOnly = on || !haveRawJpeg;
+        set("format", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setPictureStorageFormat(rawOnly ? RAW : RAW_JPEG); } });
+    }
+
     boolean canBeSilent() { return haveSilent; }
 
     private void listen() {
         try {
             ex.setShutterListener(new CameraEx.ShutterListener() {
-                public void onShutter(int status, CameraEx c) { events.onShutter(status); }
+                public void onShutter(int status, CameraEx c) {
+                    endShot();                       // at once and in the callback itself, as the apps known to work do
+                    events.onShutter(status);
+                }
             });
         } catch (Throwable t) { Card.log("camera: shutter listener: " + t); }
         try {
@@ -147,8 +157,13 @@ final class Cam {
     /** false when the camera would not take the order */
     boolean shoot() {
         if (ex == null) return false;
-        try { camera.takePicture(null, null, null); return true; }
-        catch (Throwable t) { Card.log("camera: takePicture: " + t); return false; }
+        // CameraEx's own call is the one other camera apps use. It refuses without a running preview; the plain
+        // Android call does not, but must never be used with RAW alone.
+        try {
+            if (refusals >= 2 && !rawOnly) camera.takePicture(null, null, null); else ex.burstableTakePicture();
+            refusals = 0;
+            return true;
+        } catch (Throwable t) { refusals++; Card.log("camera: shot refused: " + t); return false; }
     }
 
     /** the release of the shutter button; the camera keeps shooting-state until it hears it */
