@@ -1,5 +1,6 @@
 #include "core.h"
 #include "jpeg.h"
+#include "threads.h"
 #include <stddef.h>
 
 /* the only libc entry points used; all exist in Android 2.3's bionic */
@@ -11,7 +12,7 @@ extern long lseek(int, long, int);
 #define O_RD 0
 #define O_WRCT (1 | 0100 | 01000)
 
-typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int64_t s64; typedef uint64_t u64;
 
 #define MAXSTAR 80
 #define CELL 64
@@ -21,14 +22,14 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define MAXFRAMES 4096
 #endif
 
-typedef struct { float x, y, flux; int peak; } Star;
+typedef struct { float x, y; int flux, peak, qx, qy; } Star;      /* q: in eighths */
 typedef struct { float a, b, tx, ty; } Xf;           /* ref -> frame */
 
 static struct {
     int bin, w, h, rw, rh;
     int loose;                                        /* this stack began without stars: it is not aligned */
     int live, liveN, scale;                           /* the frames are live-view pictures; how many are in cur; pixels of the source per pixel */
-    u16 *cur[3]; u32 *sum[3]; u16 *cnt; u16 *dark[3];
+    u16 *cur[3]; u32 *px; u16 *cnt; u16 *dark[3];     /* px: the means, see below */
     int nframes, total, lastN, nrej, hot,             /* nframes: weight of the stack, halved when full; total: pictures in it */
         darkOn, darkN, darkRun;                       /* darkRun: the frames are darks */
     Star star[MAXSTAR]; int nstar;
@@ -37,26 +38,47 @@ static struct {
     int bg[3], refbg[3], sigma[3];                    /* sigma in 1/16 units */
     u16 mesh[3][MAXCY][MAXCX]; int cx, cy;
     int tRead, tDecode; int black4; int wbR, wbB;                                     /* Q8, relative to G */
-    u32 recip[MAXFRAMES + 1];
+    int inv[MAXFRAMES + 2];                           /* 2^32 / n */
     u8 lut1[4096]; u8 lut2[4096]; u8 pre1[4096]; u8 pre2[4096];      /* to the screen; to the histogram */
     int sigma1, quiet10;                              /* noise of the first frame, as sigma[1]; see noise_step */
     int hist[LS_HISTS][LS_BINS]; int drawn;                  /* the stack has not changed since it was drawn */
 } S;
 
 #define FULL 65200                /* from here on a pixel counts as burnt out */
-static u8 *iobuf;                 /* raw rows of one 32-row chunk */
-static int iocap, linecap;
-static u16 *line, *curve;         /* one decoded row, 14-bit tone curve [4096] */
+static u8 *iobuf; static int iocap;                   /* raw rows as they are in the file */
+static u16 *curve;                /* 14-bit tone curve [4096] */
 static u16 *tone;                 /* the same for the 11-bit codes in the file, with room for overshoot [4096] */
 static u16 *toneCut[2];           /* and for red and blue beside burnt-out green */
-static u32 *acc[3];
+static u16 over[256];             /* 2^22 / (256 + i), see ratio() */
 static u16 *fbuf; static int fbufN;                   /* ls_focus: brightness, the last pictures blended */
+
+/* what each of the crew has for itself */
+#define MAXW (CELL * MAXCX)
+#define RING 8                                        /* rows of the picture in hand when it is drawn */
+typedef struct {
+    u16 *line; u32 *acc[3]; u16 cand[1024]; int ncand;                   /* a raw row, decoded; sums of blocks; where to look for hot pixels */
+    u16 rows[3][RING][MAXW]; int have[RING], chroma[2][MAXW / 4][3], tint[MAXW / 4][3], lastLy[2], lastV, lastSy, top3, hist[LS_HISTS][LS_BINS]; u32 rc[3][MAXCX + 1];
+    u32 *strip;
+} Hand;
+static Hand hand[CREW]; static int linecap;
 
 /* ---------------------------------------------------------------- helpers */
 static float fsqrt_(float x) { if (x <= 0) return 0; union { float f; u32 i; } u; u.f = x;
     u.i = 0x1fbd1df5 + (u.i >> 1); float y = u.f; y = .5f * (y + x / y); y = .5f * (y + x / y); return y; }
 static float fabs_(float x) { return x < 0 ? -x : x; }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+/* two 16-bit values at a time: the processor has instructions for that which are neither VFP nor NEON */
+#if defined(__ARM_FEATURE_SIMD32) && defined(__ARM_FEATURE_SAT)
+#include <arm_acle.h>
+static inline int cut16(int v) { return (int)__usat(v, 16); }                      /* to 0..65535 */
+static inline u32 mean2(u32 a, u32 b) { return __uhadd16(a, b); }
+static inline u32 burnt2(u32 a, u32 other) { u32 r;      /* a where that is burnt out: where the sum carries */
+    __asm__("uadd16 %0, %1, %2\n\tsel %0, %1, %3" : "=&r"(r) : "r"(a), "r"((65536 - FULL) * 0x10001u), "r"(other) : "cc"); return r; }
+#else
+static inline int cut16(int v) { return v < 0 ? 0 : v > 65535 ? 65535 : v; }
+static inline u32 mean2(u32 a, u32 b) { return (a & b) + (((a ^ b) & 0xfffefffeu) >> 1); }
+static inline u32 burnt2(u32 a, u32 other) { u32 m = ((a & 0xffff) >= FULL ? 0xffff : 0) | (a >> 16 >= FULL ? 0xffff0000u : 0); return (a & m) | (other & ~m); }
+#endif
 
 static int kth(u16 *a, int n, int k) {            /* quickselect */
     int l = 0, r = n - 1;
@@ -71,39 +93,58 @@ static int read_full(int fd, void *b, int n) { u8 *p = b; int got = 0;
 static int write_full(int fd, const void *b, int n) { const u8 *p = b; int put = 0;
     while (put < n) { int r = write(fd, p + put, n - put); if (r <= 0) return -1; put += r; } return put; }
 
+/* ---------------------------------------------------------------- the stack */
+/* A pixel of it is the mean of each colour in sixteenths, 20 bits, three of them in two words, and how many pictures are in it: less
+ * than half of what sums would take, in one place instead of three, and nothing has to be divided to look at it. What a step
+ * of the mean loses is rounded by chance, up as often as down, so a stack of thousands still gets better. */
+#define M0(p) ((p)[0] & 0xfffff)
+#define M1(p) ((p)[0] >> 20 | (p)[1] >> 20 << 12)
+#define M2(p) ((p)[1] & 0xfffff)
+static inline void pack(u32 *p, u32 a, u32 b, u32 c) { p[0] = a | b << 20; p[1] = c | b >> 12 << 20; }
+static inline u32 toward(u32 mean, int v, int inv, u32 chance) { return mean + (int)(((s64)((v << 4) - (int)mean) * inv + chance) >> 32); }
+static inline u32 dice(u32 r) { return r * 1664525u + 1013904223u; }
+static int stack_px(int c, int i) { const u32 *p = S.px + 2 * i; return (int)((c == 0 ? M0(p) : c == 1 ? M1(p) : M2(p)) + 8) >> 4; }
+
 /* ---------------------------------------------------------------- memory */
-static void free_planes(void) {
-    for (int c = 0; c < 3; c++) { free(S.cur[c]); free(S.sum[c]); free(S.dark[c]); free(acc[c]);
-        S.cur[c] = 0; S.sum[c] = 0; S.dark[c] = 0; acc[c] = 0; }
-    free(S.cnt); S.cnt = 0; free(line); line = 0; linecap = 0; free(iobuf); iobuf = 0; iocap = 0; S.w = S.h = 0; S.darkOn = S.darkN = 0;
+/* Large pieces all begin at the same place of a 4 KB page, and rows of ten of them would then fight for the same lines of the small
+ * cache: so each gets a place of its own */
+static void *whole[8];
+static void *grab(int k, int bytes, int place) { char *p = whole[k] = malloc(bytes + 2 * 8192); return p ? (void *)((((unsigned long)p + 8191) & ~8191ul) + place) : 0; }
+static void free_lines(void) { for (int k = 0; k < CREW; k++) { free(hand[k].line); hand[k].line = 0; } linecap = 0; }
+static int get_lines(int full) {                      /* full: pixels in a whole raw row, margins included */
+    if (linecap >= full + 64) return LS_OK;
+    free_lines(); for (int k = 0; k < CREW; k++) if (!(hand[k].line = malloc((full + 64) * 2))) { free_lines(); return LS_E_MEM; }
+    linecap = full + 64; return LS_OK;
 }
+static void free_planes(void) {
+    for (int k = 0; k < 8; k++) { free(whole[k]); whole[k] = 0; }
+    for (int c = 0; c < 3; c++) { S.cur[c] = 0; free(S.dark[c]); S.dark[c] = 0; for (int k = 0; k < CREW; k++) hand[k].acc[c] = 0; }
+    S.px = 0; S.cnt = 0; free_lines(); free(iobuf); iobuf = 0; iocap = 0; S.w = S.h = 0; S.darkOn = S.darkN = 0;
+}
+static void build_places(void);
 int ls_init(int bin) {
     ls_free(); memset(&S, 0, sizeof S); S.bin = bin == 8 || bin == 2 ? bin : 4; S.wbR = 589; S.wbB = 410;
     curve = malloc(4096 * 2); tone = malloc(4096 * 6); if (!curve || !tone) return LS_E_MEM;
-    toneCut[0] = tone + 4096; toneCut[1] = tone + 8192;
-    for (u32 n = 2; n <= MAXFRAMES; n++) S.recip[n] = 0xffffffffu / n + (0xffffffffu % n == n - 1);   /* 2^32 / n */
+    toneCut[0] = tone + 4096; toneCut[1] = tone + 8192; build_places(); for (int i = 0; i < 256; i++) over[i] = (1 << 22) / (256 + i);
+    for (u32 n = 2; n <= MAXFRAMES + 1; n++) S.inv[n] = n == 2 ? 0x7fffffff : (int)(0xffffffffu / n);
     return LS_OK;
 }
 static u16 *chr; static int chrN;
 void ls_free(void) { free_planes(); free(chr); chr = 0; chrN = 0; free(curve); curve = 0; free(tone); tone = 0; free(fbuf); fbuf = 0; fbufN = 0; }
-static int alloc_planes(int rw, int rh, int full, int scale) {  /* full: pixels in a whole raw row, margins included */
-    int w = rw / scale, h = rh / scale, n = w * h, ok = 1;
-    if (line && linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; if (!line) return LS_E_MEM; }
-    if (S.w == w && S.h == h && S.rw == rw) return LS_OK;
+static int alloc_planes(int rw, int rh, int full, int scale) {
+    int w = rw / scale, h = rh / scale, n = w * h;
+    if (S.w == w && S.h == h && S.rw == rw) return get_lines(full);
     if (S.w && (S.nframes || S.darkOn || S.darkN)) return LS_E_SIZE;
     free_planes();
-    if (w < 64 || h < 64 || w > CELL * MAXCX || h > CELL * MAXCY) return LS_E_FORMAT;
-    for (int c = 0; c < 3; c++) { S.cur[c] = malloc(n * 2); S.sum[c] = malloc(n * 4); acc[c] = malloc(w * 4);
-        ok = ok && S.cur[c] && S.sum[c] && acc[c]; }
-    S.cnt = malloc(n * 2); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; ok = ok && S.cnt && line;
-    if (!ok) { free_planes(); return LS_E_MEM; }
+    if (w < 64 || h < 64 || w > MAXW || h > CELL * MAXCY) return LS_E_FORMAT;
+    for (int c = 0; c < 3; c++) S.cur[c] = grab(c, n * 2, c * 2720);
+    S.px = grab(3, n * 8, 1360); S.cnt = grab(4, n * 2, 4064); u32 *a = grab(5, CREW * 3 * w * 4, 0);
+    if (!S.cur[0] || !S.cur[1] || !S.cur[2] || !S.px || !S.cnt || !a || get_lines(full)) { free_planes(); return LS_E_MEM; }
+    for (int k = 0; k < CREW; k++) for (int c = 0; c < 3; c++) hand[k].acc[c] = a + (k * 3 + c) * w;
     S.w = w; S.h = h; S.rw = rw; S.rh = rh; S.scale = scale; int run = S.darkRun; ls_reset(); S.darkRun = run; return LS_OK;
 }
-void ls_reset(void) {
-    S.drawn = 0;
-    if (S.w) { for (int c = 0; c < 3; c++) memset(S.sum[c], 0, S.w * S.h * 4); memset(S.cnt, 0, S.w * S.h * 2); }
-    S.darkRun = 0; S.nframes = S.total = S.liveN = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = S.sigma1 = S.quiet10 = 0;
-}
+/* nothing is read from the stack before the first frame is in it, which writes all of it */
+void ls_reset(void) { S.drawn = 0; S.darkRun = 0; S.nframes = S.total = S.liveN = S.nrej = S.nref = S.haveLast = S.matched = S.darkN = S.sigma1 = S.quiet10 = 0; }
 
 /* ---------------------------------------------------------------- ARW */
 typedef struct { int w, h, comp, bps; u32 off, len; int black; int cx, cy, cw, ch; int phase; int wb[4]; u16 tc[4]; int haveTc; } Raw;
@@ -170,28 +211,27 @@ static void build_curve(const Raw *r) {                 /* index: 12-bit, value:
 }
 /* Sony cRAW: 16 bytes hold 16 same-parity pixels of a 32-pixel group: an 11-bit maximum and minimum, their places,
  * and 14 differences of 7 bits. Columns of block maxima that stand out are noted for the hot-pixel test. */
-static u16 cand[1024]; static int ncand;
+static u8 place[256][16];         /* for each pair of places (maximum, minimum << 4): where the differences go, the minimum, the maximum; in bytes of a row */
+static void build_places(void) {
+    for (int q = 0; q < 256; q++) { int hi = q & 15, lo = q >> 4, n = 0; if (lo == hi) lo = hi == 15 ? 14 : 15;
+        for (int i = 0; i < 16; i++) if (i != hi && i != lo) place[q][n++] = i * 4;
+        place[q][14] = lo * 4; place[q][15] = hi * 4; } }
 /* cut0, cut1: what to read the pixels of each parity with when the ones between them burn out */
-static void decode_craw(const u32 *src, u16 *out, int width, int thr, const u16 *cut0, const u16 *cut1) {
-    int groups = width >> 5; ncand = 0;
-    for (int g = 0; g < groups; g++, out += 32)
+static void decode_craw(Hand *H, const u32 *src, int width, int thr, const u16 *cut0, const u16 *cut1) {
+    u8 *out = (u8 *)H->line; u16 *cand = H->cand; int groups = width >> 5, ncand = 0;
+    for (int g = 0; g < groups; g++, out += 64)
         for (int par = 0; par < 2; par++, src += 4) {
-            u32 a = src[0], b = src[1], c = src[2], d = src[3]; u32 v[15];
-            int mx = a & 0x7ff, mn = (a >> 11) & 0x7ff, ix = (a >> 22) & 15, in = (a >> 26) & 15, sh = 0, rg = mx - mn;
+            u32 a = src[0], b = src[1], c = src[2], d = src[3]; int mx = a & 0x7ff, mn = (a >> 11) & 0x7ff, sh = 0, rg = mx - mn;
             const u16 *T = tone; if (T[(par ? src[-4] : src[4]) & 0x7ff] >= 16200) T = par ? cut1 : cut0;
             while (sh < 4 && (0x80 << sh) <= rg) sh++;
-            v[0] = (a >> 30 | b << 2) & 127; v[1] = (b >> 5) & 127; v[2] = (b >> 12) & 127; v[3] = (b >> 19) & 127;
-            v[4] = (b >> 26 | c << 6) & 127; v[5] = (c >> 1) & 127; v[6] = (c >> 8) & 127; v[7] = (c >> 15) & 127; v[8] = (c >> 22) & 127;
-            v[9] = (c >> 29 | d << 3) & 127; v[10] = (d >> 4) & 127; v[11] = (d >> 11) & 127; v[12] = (d >> 18) & 127; v[13] = d >> 25; v[14] = 0;
-            const u16 *M = T + mn; const u32 *q = v; u16 *o = out + par;
-            int lo = ix < in ? ix : in, hi = ix < in ? in : ix, i = 0;
-            for (; i < lo; i++, o += 2) *o = M[*q++ << sh];
-            *o = ix <= in ? T[mx] : T[mn]; o += 2; i++;
-            if (hi > lo) { for (; i < hi; i++, o += 2) *o = M[*q++ << sh];
-                *o = ix > in ? T[mx] : T[mn]; o += 2; i++; }
-            for (; i < 16; i++, o += 2) *o = M[*q++ << sh];
-            if (T[mx] - T[mn] > thr && ncand < 1024) cand[ncand++] = g * 32 + ix * 2 + par;
+            const u16 *M = T + mn; const u8 *at = place[(a >> 22) & 255]; u8 *o = out + par * 2;
+#define PUT(i, v) *(u16 *)(o + at[i]) = M[((v) & 127) << sh];
+            PUT(0, a >> 30 | b << 2) PUT(1, b >> 5) PUT(2, b >> 12) PUT(3, b >> 19) PUT(4, b >> 26 | c << 6) PUT(5, c >> 1) PUT(6, c >> 8)
+            PUT(7, c >> 15) PUT(8, c >> 22) PUT(9, c >> 29 | d << 3) PUT(10, d >> 4) PUT(11, d >> 11) PUT(12, d >> 18) PUT(13, d >> 25)
+            int top = T[mx], low = T[mn]; *(u16 *)(o + at[14]) = low; *(u16 *)(o + at[15]) = top;
+            if (top - low > thr && ncand < 1024) cand[ncand++] = g * 32 + (at[15] >> 1) + par;
         }
+    H->ncand = ncand;
 }
 /* isolated hits: one pixel far above all its neighbours in the row */
 static int hot_px(u16 *L, int x, int thr) {
@@ -203,14 +243,66 @@ static int hot_px(u16 *L, int x, int thr) {
 
 /* The red pixels of a block have their middle half a pixel of the sensor to one side of the block's, the blue ones to the other.
  * Small stars show that as a red and a blue edge, and a sky full of them as colour noise that no stacking removes. So both are
- * read between two blocks, where the middle is: odd = 0 when theirs is before the block's, 1 when after. */
-static void centre(int c, int oddX, int oddY) {
-    int w = S.w, h = S.h, k = S.bin == 2 ? 2 : S.bin == 4 ? 3 : 4, m = (1 << k) - 1, half = 1 << (k - 1); u16 *o = S.cur[c];
-#define BETWEEN(a, b) { int v = (a); if (v < FULL) (a) = (v * m + (b) + half) >> k; }      /* what is burnt out stays so */
-    for (int y = 0; y < h; y++) { u16 *q = o + y * w;
-        if (!oddX) for (int x = 0; x < w - 1; x++) BETWEEN(q[x], q[x + 1]) else for (int x = w - 1; x > 0; x--) BETWEEN(q[x], q[x - 1]) }
-    if (!oddY) for (int y = 0; y < h - 1; y++) { u16 *q = o + y * w; for (int x = 0; x < w; x++) BETWEEN(q[x], q[x + w]) }
-    else for (int y = h - 1; y > 0; y--) { u16 *q = o + y * w; for (int x = 0; x < w; x++) BETWEEN(q[x], q[x - w]) }
+ * read between two blocks, where the middle is: odd = 0 when theirs is before the block's, 1 when after. Along the rows while they
+ * are made, then down the columns. */
+static inline u32 between(u32 a, u32 b) {             /* 3a + b, 7a + b or 15a + b, divided, of two pixels; what is burnt out stays so */
+    u32 v = mean2(a, mean2(a, b)); if (S.bin > 2) v = mean2(a, v);
+    if (S.bin > 4) v = mean2(a, v);
+    return burnt2(a, v); }
+static void centre_row(u16 *q, int w, int odd) {      /* w is even, and q at a whole word */
+    u32 *p = (u32 *)q; int n = w >> 1;
+    if (!odd) { for (int i = 0; i < n - 1; i++) p[i] = between(p[i], p[i] >> 16 | p[i + 1] << 16); p[n - 1] = between(p[n - 1], p[n - 1] >> 16 | (p[n - 1] & 0xffff0000u)); }
+    else { for (int i = n - 1; i > 0; i--) p[i] = between(p[i], p[i] << 16 | p[i - 1] >> 16); p[0] = between(p[0], p[0] << 16 | (p[0] & 0xffff)); }
+}
+#define STRIPE 128
+static void centre_job(void *arg, int i, int who) {
+    int w = S.w, h = S.h, c = i & 1 ? 2 : 0, odd = *(int *)arg ^ (i & 1), a = (i >> 1) * STRIPE, n = (w - a < STRIPE ? w - a : STRIPE) >> 1, next = w >> 1;
+    if (!odd) for (int y = 0; y < h - 1; y++) { u32 *q = (u32 *)(S.cur[c] + y * w + a); for (int x = 0; x < n; x++) q[x] = between(q[x], q[x + next]); }
+    else for (int y = h - 1; y > 0; y--) { u32 *q = (u32 *)(S.cur[c] + y * w + a); for (int x = 0; x < n; x++) q[x] = between(q[x], q[x - next]); }
+}
+
+/* One of the crew reads the next piece of the file while the others turn the one before into rows of the picture */
+#define PIECE 64                                      /* raw rows */
+static struct { int fd, craw, width, stride, x0, y0, rx, ry, rows, thr, black4, hot, bad, tRead; u32 off; u8 *buf, *ahead; int y, n, nextN; } L;
+static void read_rows(int y, int n, u8 *to) {         /* what n rows of the picture from y on are made of; fast: the upper half of each block */
+    int t = ls_ms(), whole_ = L.rows == S.bin, bytes = L.rows * L.stride * (whole_ ? n : 1);
+    for (int k = 0; k < (whole_ ? 1 : n); k++, to += bytes) if (pread_(L.fd, L.off + (u32)(L.y0 + (y + k) * S.bin) * L.stride, to, bytes) != bytes) { L.bad = 1; break; }
+    L.tRead += ls_ms() - t;
+}
+static void load_job(void *arg, int i, int who) {
+    if (!i) { if (L.nextN) read_rows(L.y + L.n, L.nextN, L.ahead); return; }
+    Hand *H = hand + who; int B = S.bin, w = S.w, W = S.rw, j = i - 1, y = L.y + j, rx = L.rx, hot = 0, thr = L.thr;
+    u32 *pa = H->acc[0], *pb = H->acc[2], *g = H->acc[1];      /* bin 4: two 16-bit sums to a word, red rows in pa, blue in pb */
+    u16 *o0 = S.cur[0] + y * w, *o1 = S.cur[1] + y * w, *o2 = S.cur[2] + y * w; int dark = S.darkOn && S.dark[0], less = L.black4 - PED, quick = B == 2 && !dark;
+    if (!quick) { memset(pa, 0, w * 4); memset(pb, 0, w * 4); memset(g, 0, w * 4); }
+    for (int k = 0; k < L.rows; k++) {
+        const u8 *src = L.buf + (j * L.rows + k) * L.stride; u16 *Q = H->line + L.x0; int yr = (k & 1) == L.ry;           /* row holding red */
+        if (L.craw) { const u16 *cut = toneCut[yr ? 0 : 1]; int even = (yr ? rx : rx ^ 1) == (L.x0 & 1); decode_craw(H, (const u32 *)src, L.width, thr, even ? cut : tone, even ? tone : cut);
+            for (int q = 0; q < H->ncand; q++) { int x = H->cand[q] - L.x0; if (x >= 4 && x < W - 4) hot += hot_px(Q, x, thr); }
+        } else {
+            const u16 *q = (const u16 *)src; for (int x = 0; x < L.width; x++) H->line[x] = q[x] & 0x3fff;
+            for (int x = 4; x < W - 4; x++) hot += hot_px(Q, x, thr);
+        }
+        if (B == 4) { u32 *o = yr ? pa : pb; const u32 *q = (const u32 *)Q;       /* at most 4 samples of 14 bits in each half */
+            for (int x = 0; x < w; x++, q += 2) o[x] += q[0] + q[1];
+            continue; }
+        const u16 *q = Q; int off = yr ? rx : rx ^ 1; u32 *side = yr ? pa : pb;
+        if (quick) { u16 *o = yr ? o0 : o2; const u16 *e = q + (off ^ 1); q += off;
+            if (!k) for (int x = 0; x < w; x++) { o[x] = cut16((q[2 * x] << 2) - less); g[x] = e[2 * x]; }
+            else for (int x = 0; x < w; x++) { o[x] = cut16((q[2 * x] << 2) - less); o1[x] = cut16((int)((g[x] + e[2 * x]) << 1) - less); }
+            continue; }
+        if (B == 2) { for (int x = 0; x < w; x++, q += 2) { side[x] = (u32)q[off] << 4; g[x] += (u32)q[off ^ 1] << 4; } continue; }      /* to the sums of 8x8 */
+        for (int x = 0; x < w; x++) { u32 s = 0, t = 0;
+            for (int j = 0; j < B; j += 2) { s += q[j + off]; t += q[j + (off ^ 1)]; }
+            side[x] += s; g[x] += t; q += B; }
+    }
+    if (B == 4) { int ra = rx * 16, ga = 16 - ra;              /* red on column rx: red rows are R G, blue rows G B, or swapped */
+        for (int x = 0; x < w; x++) { u32 a = pa[x], b = pb[x]; pa[x] = (a >> ra) & 0xffff; g[x] = ((a >> ga) & 0xffff) + ((b >> ra) & 0xffff); pb[x] = (b >> ga) & 0xffff; } }
+    for (int c = 0; c < 3 && !quick; c++) { u16 *o = c == 0 ? o0 : c == 1 ? o1 : o2; const u32 *a = H->acc[c]; int up = L.rows < B, sh = (B == 4 ? 0 : 2) + (c == 1);
+        if (dark) { const u16 *d = S.dark[c] + y * w; for (int x = 0; x < w; x++) o[x] = cut16((int)((a[x] << up) >> sh) - d[x] + PED); }
+        else for (int x = 0; x < w; x++) o[x] = cut16((int)((a[x] << up) >> sh) - less); }
+    if (!S.darkRun) { centre_row(o0, w, rx); centre_row(o2, w, rx ^ 1); }
+    __atomic_fetch_add(&L.hot, hot, __ATOMIC_RELAXED);
 }
 
 int ls_load(const char *path, int fast) {
@@ -224,73 +316,28 @@ int ls_load(const char *path, int fast) {
     if (end < (long)(r.off + (u32)stride * r.h)) { close(fd); return LS_E_SHORT; }
     if (r.w > 12000 || r.h > 9000) { close(fd); return LS_E_FORMAT; }
     if (r.cw < 1000 || r.ch < 600 || r.cx < 0 || r.cy < 0 || r.cx + r.cw > r.w || r.cy + r.ch > r.h) { r.cx = r.cy = 0; r.cw = r.w; r.ch = r.h; }
-    int B = S.bin, x0 = r.cx & ~1, y0 = r.cy & ~1;
-    ls_phase = "memory"; rc = alloc_planes(r.cw / B * B, r.ch / B * B, r.w, B); if (rc) { close(fd); return rc; }
+    int B = S.bin; ls_phase = "memory"; rc = alloc_planes(r.cw / (2 * B) * 2 * B, r.ch / B * B, r.w, B); if (rc) { close(fd); return rc; }
     if (S.live) { S.live = 0; S.wbR = 589; S.wbB = 410; }
     ls_phase = "decode"; S.lastN = 1;
     if (r.wb[1] > 0 && r.wb[0] > r.wb[1] / 2 && r.wb[3] > r.wb[1] / 2) {
         S.wbR = clampi(r.wb[0] * 256 / r.wb[1], 128, 1280); S.wbB = clampi(r.wb[3] * 256 / r.wb[1], 128, 1280); }
     build_curve(&r);
-    int chunk = 32 * stride;
-    if (iocap < chunk) { free(iobuf); iobuf = malloc(chunk); iocap = iobuf ? chunk : 0; if (!iobuf) { close(fd); return LS_E_MEM; } }
+    int piece = PIECE * stride;
+    if (iocap < 2 * piece) { free(iobuf); iobuf = malloc(2 * piece); iocap = iobuf ? 2 * piece : 0; if (!iobuf) { close(fd); return LS_E_MEM; } }
 
-    int w = S.w, h = S.h, rx = r.phase & 1, ry = r.phase >> 1, hot = 0;
-    /* hot-pixel threshold: well above this frame's noise, from the previous frame */
-    int thr = 600; if (S.sigma[1]) thr = clampi(S.sigma[1] * 4 / 16, 256, 3000);
-    if (B == 2) fast = 0;                             /* half of the rows would have no blue */
-    int rows = fast ? B / 2 : B, sR = B == 4 ? 0 : 2, sG = sR + 1, black4 = r.black * 4; S.black4 = black4;
-    int tR = 0, t0 = ls_ms(); u32 *pa = acc[0], *pb = acc[2];    /* bin 4: two 16-bit sums to a word, red rows in pa, blue in pb */
-    int have0 = 0, haveN = 0;                         /* rows [have0, have0+haveN) are in iobuf */
-    for (int y = 0; y < h; y++) {
-        for (int c = 0; c < 3; c++) memset(acc[c], 0, w * 4);
-        for (int k = 0; k < rows; k++) {
-            int ry_ = y0 + y * B + k;
-            const u8 *src;
-            if (fast) {
-                if (k == 0) { int t = ls_ms(); if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, rows * stride) != rows * stride) { close(fd); return LS_E_SHORT; } tR += ls_ms() - t; }
-                src = iobuf + k * stride;
-            } else {
-                if (ry_ >= have0 + haveN || ry_ < have0) {
-                    have0 = ry_; haveN = r.h - ry_ < 32 ? r.h - ry_ : 32;
-                    int t = ls_ms(); if (pread_(fd, r.off + (u32)ry_ * stride, iobuf, haveN * stride) != haveN * stride) { close(fd); return LS_E_SHORT; }
-                    tR += ls_ms() - t;
-                }
-                src = iobuf + (ry_ - have0) * stride;
-            }
-            u16 *L = line + x0; int W = S.rw;
-            int yr = ((ry_ - y0) & 1) == ry;           /* row holding red */
-            if (craw) { const u16 *cut = toneCut[yr ? 0 : 1]; int even = (yr ? rx : rx ^ 1) == (x0 & 1); decode_craw((const u32 *)src, line, r.w, thr, even ? cut : tone, even ? tone : cut);
-                for (int i = 0; i < ncand; i++) { int x = cand[i] - x0; if (x >= 4 && x < W - 4) hot += hot_px(L, x, thr); }
-            } else {
-                const u16 *q = (const u16 *)src; for (int x = 0; x < r.w; x++) line[x] = q[x] & 0x3fff;
-                for (int x = 4; x < W - 4; x++) hot += hot_px(L, x, thr);
-            }
-            if (B == 4) { u32 *o = yr ? pa : pb; const u32 *q = (const u32 *)L;       /* at most 4 samples of 14 bits in each half */
-                for (int x = 0; x < w; x++, q += 2) o[x] += q[0] + q[1];
-                continue; }
-            const u16 *q = L; int off = yr ? rx : rx ^ 1; u32 *side = acc[yr ? 0 : 2], *g = acc[1];
-            if (B == 2) { for (int x = 0; x < w; x++, q += 2) { side[x] = (u32)q[off] << 4; g[x] += (u32)q[off ^ 1] << 4; } continue; }      /* to the sums of 8x8 */
-            for (int x = 0; x < w; x++) { u32 s = 0, t = 0;
-                for (int j = 0; j < B; j += 2) { s += q[j + off]; t += q[j + (off ^ 1)]; }
-                side[x] += s; g[x] += t; q += B; }
-        }
-        if (B == 4) { int ra = rx * 16, ga = 16 - ra;              /* red on column rx: red rows are R G, blue rows G B, or swapped */
-            for (int x = 0; x < w; x++) { u32 a = pa[x], b = pb[x]; pa[x] = (a >> ra) & 0xffff; acc[1][x] = ((a >> ga) & 0xffff) + ((b >> ra) & 0xffff); pb[x] = (b >> ga) & 0xffff; } }
-        u16 *o0 = S.cur[0] + y * w, *o1 = S.cur[1] + y * w, *o2 = S.cur[2] + y * w; int up = fast ? 1 : 0;
-        if (S.darkOn && S.dark[0]) {
-            const u16 *d0 = S.dark[0] + y * w, *d1 = S.dark[1] + y * w, *d2 = S.dark[2] + y * w;
-            for (int x = 0; x < w; x++) {
-                o0[x] = clampi((int)((acc[0][x] << up) >> sR) - d0[x] + PED, 0, 65535);
-                o1[x] = clampi((int)((acc[1][x] << up) >> sG) - d1[x] + PED, 0, 65535);
-                o2[x] = clampi((int)((acc[2][x] << up) >> sR) - d2[x] + PED, 0, 65535); }
-        } else
-            for (int x = 0; x < w; x++) {
-                o0[x] = clampi((int)((acc[0][x] << up) >> sR) - black4 + PED, 0, 65535);
-                o1[x] = clampi((int)((acc[1][x] << up) >> sG) - black4 + PED, 0, 65535);
-                o2[x] = clampi((int)((acc[2][x] << up) >> sR) - black4 + PED, 0, 65535); }
+    L.fd = fd; L.craw = craw; L.width = r.w; L.stride = stride; L.off = r.off; L.x0 = r.cx & ~1; L.y0 = r.cy & ~1; L.rx = r.phase & 1; L.ry = r.phase >> 1; L.hot = L.bad = L.tRead = 0;
+    L.rows = fast && B > 2 ? B / 2 : B;               /* at 2x2 half of the rows would have no blue */
+    L.thr = 600; if (S.sigma[1]) L.thr = clampi(S.sigma[1] * 4 / 16, 256, 3000);      /* hot pixels are well above the noise, that of the previous frame */
+    S.black4 = L.black4 = r.black * 4;
+    int h = S.h, most = PIECE / B, t0 = ls_ms(); L.buf = iobuf; L.ahead = iobuf + piece; L.y = 0; L.n = h < most ? h : most; read_rows(0, L.n, L.buf);
+    while (L.n && !L.bad) {
+        int left = h - L.y - L.n; L.nextN = left < most ? left : most;
+        par(load_job, 0, 1 + L.n);
+        L.y += L.n; L.n = L.nextN; u8 *t = L.buf; L.buf = L.ahead; L.ahead = t;
     }
-    close(fd); if (!S.darkRun) { centre(0, rx, ry); centre(2, rx ^ 1, ry ^ 1); }
-    S.hot = hot; S.nstar = 0; S.tRead = tR; S.tDecode = ls_ms() - t0 - tR;
+    close(fd); if (L.bad) return LS_E_SHORT;
+    if (!S.darkRun) par(centre_job, &L.ry, (S.w + STRIPE - 1) / STRIPE * 2);
+    S.hot = L.hot; S.nstar = 0; S.tRead = L.tRead; S.tDecode = ls_ms() - t0 - L.tRead;
     return LS_OK;
 }
 
@@ -299,59 +346,74 @@ int ls_load(const char *path, int fast) {
 static const u16 LINEAR8[256] = {
 #include "srgb.inc"
 };
+static struct { const u8 *p; int stride; u32 k; } V;
+#define TILE 16                                       /* rows at a time */
+static void live_job(void *arg, int i, int who) { int w = S.w, b = (i + 1) * TILE < S.h ? (i + 1) * TILE : S.h;
+    for (int y = i * TILE; y < b; y++) { const u8 *p = V.p + y * V.stride; u16 *r = S.cur[0] + y * w, *g = S.cur[1] + y * w, *b_ = S.cur[2] + y * w;
+        for (int x = 0; x < w; x++, p += 4) { r[x] += LINEAR8[p[0]]; g[x] += LINEAR8[p[1]]; b_[x] += LINEAR8[p[2]]; } } }
 int ls_live_add(const u8 *p, int w, int h) {
     if (S.liveN >= LS_LIVE_MAX) return LS_E_SIZE;
-    int skip = (w & 3) * 4; w &= ~3; ls_phase = "live";        /* whole 4x4 blocks across */
+    V.p = p; V.stride = w * 4; w &= ~3; ls_phase = "live";        /* whole 4x4 blocks across */
     int rc = alloc_planes(w, h, w, 1); if (rc) return rc;
     S.live = 1; S.wbR = S.wbB = 256; S.hot = S.tRead = S.tDecode = 0;
-    int n = w * h; u16 *r = S.cur[0], *g = S.cur[1], *b = S.cur[2];
-    if (!S.liveN++) for (int c = 0; c < 3; c++) memset(S.cur[c], 0, n * 2);
-    for (int y = 0; y < h; y++, p += skip, r += w, g += w, b += w)
-        for (int x = 0; x < w; x++, p += 4) { r[x] += LINEAR8[p[0]]; g[x] += LINEAR8[p[1]]; b[x] += LINEAR8[p[2]]; }
-    return LS_OK;
+    if (!S.liveN++) for (int c = 0; c < 3; c++) memset(S.cur[c], 0, w * h * 2);
+    par(live_job, 0, (h + TILE - 1) / TILE); return LS_OK;
 }
+static void mean_job(void *arg, int i, int who) { int w = S.w, b = (i + 1) * TILE < S.h ? (i + 1) * TILE : S.h; u32 k = V.k;
+    for (int c = 0; c < 3; c++) { u16 *o = S.cur[c]; for (int q = i * TILE * w; q < b * w; q++) { u32 v = (o[q] * k + 32768) >> 16; o[q] = v + PED > 65535 ? 65535 : v + PED; } } }
 int ls_live_end(void) {
-    int N = S.liveN, n = S.w * S.h; if (!N) return LS_E_FORMAT;
-    u32 k = (8 * 65536) / N;
-    for (int c = 0; c < 3; c++) { u16 *o = S.cur[c]; for (int i = 0; i < n; i++) { u32 v = (o[i] * k + 32768) >> 16; o[i] = v + PED > 65535 ? 65535 : v + PED; } }
+    int N = S.liveN; if (!N) return LS_E_FORMAT;
+    V.k = (8 * 65536) / N; par(mean_job, 0, (S.h + TILE - 1) / TILE);
     S.lastN = N; S.liveN = 0; S.nstar = 0; return LS_OK;
 }
 
 /* ---------------------------------------------------------------- background + stars */
-static int stack_px(int c, int i) { int n = S.cnt[i]; if (!n) return PED;
-    return n == 1 ? (int)S.sum[c][i] : (int)(((u64)S.sum[c][i] * S.recip[n] + 0x80000000u) >> 32); }
 static int src_px(int stack, int c, int i) { return stack ? stack_px(c, i) : S.cur[c][i]; }
 
 /* cell medians (low quantile keeps nebula out), global level and noise */
-static void measure_bg(int stack, int bg[3], int sigma[3], int every) {
-    static u16 smp[1024], dev[MAXCX * MAXCY * 16], med[MAXCX * MAXCY]; int w = S.w, h = S.h;
-    S.cx = (w + CELL / 2) / CELL; S.cy = (h + CELL / 2) / CELL; if (S.cx < 1) S.cx = 1; if (S.cy < 1) S.cy = 1;
-    for (int c = 0; c < 3; c++) {
-        int nd = 0, nm = 0;
-        for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) {
-            int xa = i * w / S.cx, xb = (i + 1) * w / S.cx, ya = j * h / S.cy, yb = (j + 1) * h / S.cy, n = 0;
-            for (int y = ya + 1; y < yb; y += every) for (int x = xa + 1; x < xb; x += every) {
-                int k = y * w + x; if (stack && S.cnt[k] * 2 < S.nframes) continue;
-                if (n < 1024) smp[n++] = src_px(stack, c, k); }
-            if (n < 20) { S.mesh[c][j][i] = 0; continue; }
-            int m = kth(smp, n, n * 2 / 5); S.mesh[c][j][i] = m; med[nm++] = m;
-            for (int k = 0; k < 16; k++) { int d = smp[(k * 61) % n] - m; dev[nd++] = d < 0 ? -d : d; }
-        }
-        if (!nm) { bg[c] = PED; sigma[c] = 16 * 16; continue; }
-        bg[c] = kth(med, nm, nm / 2); sigma[c] = clampi(kth(dev, nd, nd / 2) * 24, 16, 1 << 20);
-        for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) if (!S.mesh[c][j][i]) S.mesh[c][j][i] = bg[c];
+static struct { int stack, every, *bg, *sigma; } G;
+static void bg_job(void *arg, int c, int who) {
+    static u16 smps[3][1024], devs[3][MAXCX * MAXCY * 16], meds[3][MAXCX * MAXCY]; u16 *smp = smps[c], *dev = devs[c], *med = meds[c];
+    int w = S.w, h = S.h, nd = 0, nm = 0, stack = G.stack, every = G.every;
+    for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) {
+        int xa = i * w / S.cx, xb = (i + 1) * w / S.cx, ya = j * h / S.cy, yb = (j + 1) * h / S.cy, n = 0;
+        for (int y = ya + 1; y < yb; y += every) for (int x = xa + 1; x < xb; x += every) {
+            int k = y * w + x; if (stack && S.cnt[k] * 2 < S.nframes) continue;
+            if (n < 1024) smp[n++] = src_px(stack, c, k); }
+        if (n < 20) { S.mesh[c][j][i] = 0; continue; }
+        int m = kth(smp, n, n * 2 / 5); S.mesh[c][j][i] = m; med[nm++] = m;
+        for (int k = 0; k < 16; k++) { int d = smp[(k * 61) % n] - m; dev[nd++] = d < 0 ? -d : d; }
     }
+    if (!nm) { G.bg[c] = PED; G.sigma[c] = 16 * 16; return; }
+    G.bg[c] = kth(med, nm, nm / 2); G.sigma[c] = clampi(kth(dev, nd, nd / 2) * 24, 16, 1 << 20);
+    for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) if (!S.mesh[c][j][i]) S.mesh[c][j][i] = G.bg[c];
 }
-
-static void find_stars(void) {
-    int w = S.w, h = S.h; const u16 *g = S.cur[1]; int sg = S.sigma[1];
-    static u16 fw[MAXSTAR]; int n = 0;
+static void measure_bg(int stack, int bg[3], int sigma[3], int every) {
+    S.cx = (S.w + CELL / 2) / CELL; S.cy = (S.h + CELL / 2) / CELL; if (S.cx < 1) S.cx = 1; if (S.cy < 1) S.cy = 1;
+    G.stack = stack; G.every = every; G.bg = bg; G.sigma = sigma; par(bg_job, 0, 3);
+}
+/* the brightest ones, in order, none within 6 pixels of another */
+static int keep(Star *to, int n, Star s) {
+    if (n == MAXSTAR && to[n - 1].flux >= s.flux) return n;
+    int k; for (k = 0; k < n; k++) { int ax = to[k].qx - s.qx, ay = to[k].qy - s.qy; if (ax * ax + ay * ay < 36 * 64) break; }
+    if (k < n) { if (to[k].flux >= s.flux) return n;
+        for (; k < n - 1; k++) to[k] = to[k + 1];
+        n--; }
+    k = n < MAXSTAR ? n++ : n - 1;
+    while (k > 0 && to[k - 1].flux < s.flux) { to[k] = to[k - 1]; k--; }
+    to[k] = s; return n;
+}
+#define PARTS 12
+static struct { Star s[MAXSTAR]; int n; } part[PARTS];
+static void star_job(void *arg, int i, int who) {
+    int w = S.w, h = S.h; const u16 *g = S.cur[1]; int sg = S.sigma[1]; part[i].n = 0;
     /* 3x3 sums have 3 sigma of noise per sigma; ask for 7 of those, plus a visible peak */
     int t1 = (sg * 5 / 2) >> 4, t9 = (sg * 21) >> 4; if (t1 < 8) t1 = 8; if (t9 < 60) t9 = 60;
-    for (int y = 4; y < h - 4; y++) {
+    int edge[MAXCX + 1]; for (int c = 0; c <= S.cx; c++) edge[c] = c * w / S.cx;
+    for (int y = 4 + (h - 8) * i / PARTS; y < 4 + (h - 8) * (i + 1) / PARTS; y++) {
         const u16 *p = g + y * w; const u16 *row = S.mesh[1][y * S.cy / h];
         for (int ci = 0; ci < S.cx; ci++) {
-            int bg = row[ci], xa = ci * w / S.cx, xb = (ci + 1) * w / S.cx, lim = bg + t1;
+            int bg = row[ci], xa = edge[ci], xb = edge[ci + 1], lim = bg + t1;
             if (xa < 4) xa = 4;
             if (xb > w - 4) xb = w - 4;
             for (int x = xa; x < xb; x++) {
@@ -364,26 +426,23 @@ static void find_stars(void) {
                 for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {
                     int q = p[x + dy * w + dx] - bg - (t1 >> 1); if (q <= 0) continue;
                     st += q; sx += q * dx; sy += q * dy; }
-                if (st <= 0) continue;
+                if (st <= 0 || (part[i].n == MAXSTAR && part[i].s[MAXSTAR - 1].flux >= st)) continue;
                 int hv = bg + (v - bg) / 2, ring = 0;  /* satellite / aircraft trails stay bright out to the box edge */
                 for (int d = -3; d <= 3; d++) { ring += p[x + d - 3 * w] > hv; ring += p[x + d + 3 * w] > hv;
                     if (d > -3 && d < 3) { ring += p[x - 3 + d * w] > hv; ring += p[x + 3 + d * w] > hv; } }
                 if (ring >= 2) continue;
-                Star s; s.x = x + (float)sx / st; s.y = y + (float)sy / st; s.flux = st; s.peak = v - bg;
-                int k; for (k = 0; k < n; k++) { float ax = S.star[k].x - s.x, ay = S.star[k].y - s.y; if (ax * ax + ay * ay < 36) break; }
-                if (k < n) { if (S.star[k].flux >= s.flux) continue;
-                    for (; k < n - 1; k++) S.star[k] = S.star[k + 1];
-                    n--; }
-                if (n == MAXSTAR && S.star[n - 1].flux >= s.flux) continue;
-                k = n < MAXSTAR ? n++ : n - 1;
-                while (k > 0 && S.star[k - 1].flux < s.flux) { S.star[k] = S.star[k - 1]; k--; }
-                S.star[k] = s;
+                Star s; s.x = x + (float)sx / st; s.y = y + (float)sy / st; s.flux = st; s.peak = v - bg; s.qx = x * 8 + sx * 8 / st; s.qy = y * 8 + sy * 8 / st;
+                part[i].n = keep(part[i].s, part[i].n, s);
             }
         }
     }
-    S.nstar = n; int m = 0;
+}
+static void find_stars(void) {
+    static u16 fw[MAXSTAR]; int n = 0, m = 0; par(star_job, 0, PARTS);
+    for (int i = 0; i < PARTS; i++) for (int k = 0; k < part[i].n; k++) n = keep(S.star, n, part[i].s[k]);
+    S.nstar = n;
     for (int i = 0; i < n && m < 30; i++) if (S.star[i].peak + S.bg[1] < 50000) {
-        float a = S.star[i].flux / (S.star[i].peak > 0 ? S.star[i].peak : 1); fw[m++] = (u16)(fsqrt_(a) * 9.4f * S.scale); }
+        float a = (float)S.star[i].flux / (S.star[i].peak > 0 ? S.star[i].peak : 1); fw[m++] = (u16)(fsqrt_(a) * 9.4f * S.scale); }
     S.fwhm10 = m ? kth(fw, m, m / 2) : 0;
 }
 
@@ -398,7 +457,7 @@ static int refine(Xf *xf, float tol, float *fluxratio) {
         int best = -1; float bd = tol * tol;
         for (int k = 0; k < S.nstar; k++) if (!used[k]) { float dx = S.star[k].x - x, dy = S.star[k].y - y, d = dx * dx + dy * dy;
             if (d < bd) { bd = d; best = k; } }
-        if (best >= 0) { used[best] = 1; pr[m] = i; pc[m] = best; ratio[m] = S.star[best].flux / S.ref[i].flux; m++; }
+        if (best >= 0) { used[best] = 1; pr[m] = i; pc[m] = best; ratio[m] = (float)S.star[best].flux / S.ref[i].flux; m++; }
     }
     if (m < 3) return m;
     float mx = 0, my = 0, nx = 0, ny = 0;
@@ -473,21 +532,61 @@ static int blind_match(Xf *out) {
 }
 static int need_matches(void) { int m = S.nref < S.nstar ? S.nref : S.nstar; m = m / 4; return clampi(m, 4, 12); }
 
-/* ---------------------------------------------------------------- how much noise is left */
+/* ---------------------------------------------------------------- stacking */
+/* where the frame is, in 1/65536 pixel, its background against that of the first, and from where on a pixel is left out */
+static struct { int a, b, tx, ty, off[3], lim[3], clip, first, plain, seed; } A;      /* plain: it has not moved */
+static inline int blend(const u16 *q, int w, u32 w00, u32 w10, u32 w01, u32 w11, int off) {
+    /* 16-bit samples times weights that sum to 65536: at most 65535 << 16, fits u32 */
+    int t = (q[0] * w00 + q[1] * w10 + q[w] * w01 + q[w + 1] * w11) >> 16; if (t >= FULL) return 65535;      /* what is burnt out stays so */
+    return cut16(t + off); }
+static inline int lift(int t, int off) { return t >= FULL ? 65535 : cut16(t + off); }
+static inline u32 mix(u32 *p, u16 *n, int v0, int v1, int v2, u32 r) {
+    u32 m0 = M0(p), m1 = M1(p), m2 = M2(p); int N = *n + 1;
+    if (A.clip && N > 3) {                             /* far above the mean: a satellite, an aircraft */
+        int e0 = m0 >> 4, e1 = m1 >> 4, e2 = m2 >> 4, s0 = e0 - S.refbg[0], s1 = e1 - S.refbg[1], s2 = e2 - S.refbg[2];
+        if (v0 - e0 > A.lim[0] + (s0 > 0 ? s0 >> 1 : 0) || v1 - e1 > A.lim[1] + (s1 > 0 ? s1 >> 1 : 0) || v2 - e2 > A.lim[2] + (s2 > 0 ? s2 >> 1 : 0)) return r; }
+    int by = S.inv[N]; r = dice(r); *n = N;
+    pack(p, toward(m0, v0, by, r), toward(m1, v1, by, r), toward(m2, v2, by, r)); return r;
+}
+static void add_job(void *arg, int i, int who) {
+    int w = S.w, h = S.h, a = A.a, b = A.b, end = (i + 1) * TILE < h ? (i + 1) * TILE : h;
+    for (int y = i * TILE; y < end; y++) {
+        u32 *p = S.px + 2 * y * w, r = dice((u32)(y + A.seed) * 2654435761u); u16 *n = S.cnt + y * w;
+        if (A.plain) { const u16 *q0 = S.cur[0] + y * w, *q1 = S.cur[1] + y * w, *q2 = S.cur[2] + y * w;
+            if (A.first) for (int X = 0; X < w; X++, p += 2) { pack(p, q0[X] << 4, q1[X] << 4, q2[X] << 4); n[X] = 1; }
+            else for (int X = 0; X < w; X++, p += 2) r = mix(p, n + X, lift(q0[X], A.off[0]), lift(q1[X], A.off[1]), lift(q2[X], A.off[2]), r);
+            continue; }
+        int sx = -b * y + A.tx, sy = a * y + A.ty;
+        for (int X = 0; X < w; X++, p += 2, sx += a, sy += b) {
+            int ix = sx >> 16, iy = sy >> 16;
+            if ((unsigned)ix >= (unsigned)(w - 1) || (unsigned)iy >= (unsigned)(h - 1)) continue;
+            u32 fx = (sx >> 8) & 255, fy = (sy >> 8) & 255; int k = iy * w + ix;
+            u32 w11 = fx * fy, w10 = (fx << 8) - w11, w01 = (fy << 8) - w11, w00 = 65536 - w11 - w10 - w01;
+            r = mix(p, n + X, blend(S.cur[0] + k, w, w00, w10, w01, w11, A.off[0]), blend(S.cur[1] + k, w, w00, w10, w01, w11, A.off[1]), blend(S.cur[2] + k, w, w00, w10, w01, w11, A.off[2]), r);
+        }
+    }
+}
+/* the green that add_job brings to this place, where it does */
+static int brought(int X, int y) {
+    if (A.plain) return lift(S.cur[1][y * S.w + X], A.off[1]);
+    int sx = -A.b * y + A.tx + A.a * X, sy = A.a * y + A.ty + A.b * X, ix = sx >> 16, iy = sy >> 16; if ((unsigned)ix >= (unsigned)(S.w - 1) || (unsigned)iy >= (unsigned)(S.h - 1)) return 0;
+    u32 fx = (sx >> 8) & 255, fy = (sy >> 8) & 255, w11 = fx * fy, w10 = (fx << 8) - w11, w01 = (fy << 8) - w11; return blend(S.cur[1] + iy * S.w + ix, S.w, 65536 - w11 - w10 - w01, w10, w01, w11, A.off[1]); }
+
+/* ---- how much noise is left */
 /* At some thousand places two half stacks are kept beside the stack, of the difference of two near pixels (lamps that flicker and
  * passing haze change both alike). What the halves do not agree on is noise and nothing else, whatever is in the picture, and half
  * of that is the noise of the whole stack. */
 #define NS 4096
-static struct { int seen[NS], sum[2][NS]; u16 cnt[NS], n[2][NS]; float one; } N;
+static struct { int sum[2][NS]; u16 cnt[NS], n[2][NS]; float one; } N;
 static int noise_at(int k) { int step = S.w * S.h / NS; return k * step + (int)((u32)k * 7919u % step); }
-static void noise_see(int k, int i) { N.seen[k] = (int)S.sum[1][i] - (int)S.sum[1][i + 2]; N.cnt[k] = S.cnt[i] == S.cnt[i + 2] ? S.cnt[i] : 0; }
+static int noise_count(int i) { return S.cnt[i] == S.cnt[i + 2] ? S.cnt[i] : 0; }
 static void noise_step(void) {
     static u16 dev[NS]; int first = S.nframes == 1, m = 0, size = S.w * S.h; if (size < NS) return;
     for (int k = 0; k < NS; k++) {
-        int i = noise_at(k); if (i + 2 >= size) continue;
-        int was = N.seen[k], had = N.cnt[k]; noise_see(k, i);
-        if (first) { N.sum[0][k] = N.seen[k]; N.n[0][k] = 1; N.sum[1][k] = N.n[1][k] = 0; continue; }
-        if (had && N.cnt[k] == had + 1) { int h = N.n[0][k] > N.n[1][k]; N.sum[h][k] += N.seen[k] - was; N.n[h][k]++; }
+        int i = noise_at(k), y = i / S.w, x = i - y * S.w; if (x + 2 >= S.w) { N.cnt[k] = 0; N.n[1][k] = 0; continue; }
+        int had = N.cnt[k]; N.cnt[k] = noise_count(i);
+        if (first) { N.sum[0][k] = S.cur[1][i] - S.cur[1][i + 2]; N.n[0][k] = 1; N.sum[1][k] = N.n[1][k] = 0; continue; }
+        if (had && N.cnt[k] == had + 1) { int h = N.n[0][k] > N.n[1][k]; N.sum[h][k] += brought(x, y) - brought(x + 2, y); N.n[h][k]++; }
         int a = N.n[0][k], b = N.n[1][k], level = stack_px(1, i); if (!b || level < PED + 12 || level > 64000) continue;      /* cut off at black, or burnt out */
         int d = N.sum[0][k] * 8 / a - N.sum[1][k] * 8 / b; if (d < 0) d = -d;
         dev[m++] = d > 65535 ? 65535 : d; }
@@ -499,29 +598,25 @@ static void noise_step(void) {
     float now = d * fsqrt_((float)a * b) / (a + b); S.quiet10 = now > 0 ? clampi((int)(N.one / now * 10 + .5f), 10, 9999) : 0;
 }
 static void noise_halve(void) { if (S.w * S.h < NS) return;      /* with the stack, when that is full */
-    for (int k = 0; k < NS; k++) { int i = noise_at(k); if (i + 2 >= S.w * S.h) continue;
+    for (int k = 0; k < NS; k++) { int i = noise_at(k); if (i % S.w + 2 >= S.w) continue;
         for (int h = 0; h < 2; h++) { int n = N.n[h][k]; if (n > 1) { N.sum[h][k] = N.sum[h][k] / n * (n / 2); N.n[h][k] = n / 2; } }
-        noise_see(k, i); } }
+        N.cnt[k] = noise_count(i); } }
 
-/* ---------------------------------------------------------------- stacking */
+static void add(void) { A.seed += 7919; par(add_job, 0, (S.h + TILE - 1) / TILE); }
 int ls_stack(int flags) {
     S.drawn = 0;
     if (!S.w || !S.cur[0]) return LS_E_FORMAT;
     if (S.nframes >= MAXFRAMES) {                          /* full: what is there counts half from now on, so it can go on for ever */
-        int n = S.w * S.h; for (int i = 0; i < n; i++) { int k = S.cnt[i] >> 1;
-            for (int c = 0; c < 3; c++) S.sum[c][i] = k ? stack_px(c, i) * (u32)k : 0;
-            S.cnt[i] = k; }
+        int n = S.w * S.h; for (int i = 0; i < n; i++) if (S.cnt[i] > 1) S.cnt[i] >>= 1;
         S.nframes = MAXFRAMES / 2; noise_halve(); }
     ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); ls_phase = "stars"; find_stars(); ls_phase = "match";
-    int w = S.w, h = S.h, n = w * h;
     if (!S.nframes) S.loose = (flags & LS_AUTOALIGN) && S.nstar < 10;
     int align = !(flags & LS_NOALIGN) && !S.loose; if (align && S.nstar < 5) { S.nrej++; return LS_R_STARS; }
     if (S.nframes == 0) {
         for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; S.haveLast = 1; S.matched = S.nstar;
-        for (int c = 0; c < 3; c++) { S.refbg[c] = S.bg[c]; for (int i = 0; i < n; i++) S.sum[c][i] = S.cur[c][i]; }
-        for (int i = 0; i < n; i++) S.cnt[i] = 1;
-        S.nframes = 1; S.total = S.lastN; S.sigma1 = S.sigma[1]; noise_step(); return LS_OK;
+        for (int c = 0; c < 3; c++) S.refbg[c] = S.bg[c];
+        ls_phase = "add"; A.first = A.plain = 1; add(); S.nframes = 1; S.total = S.lastN; S.sigma1 = S.sigma[1]; noise_step(); return LS_OK;
     }
     if (align && S.nref < 5) { for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];      /* begun without stars: line up from here on */
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; }
@@ -535,43 +630,22 @@ int ls_stack(int flags) {
     S.last = x; S.haveLast = 1;
     if (fr < .35f) { S.nrej++; return LS_R_CLOUD; }
 
-    int a = (int)(x.a * 65536.f), b = (int)(x.b * 65536.f); int tx = (int)(x.tx * 65536.f), ty = (int)(x.ty * 65536.f);
-    int off[3], lim0[3];
-    for (int c = 0; c < 3; c++) { off[c] = S.refbg[c] - S.bg[c]; lim0[c] = (S.sigma[c] * 4) >> 4; }
-    ls_phase = "add"; int doclip = (flags & LS_CLIP) && S.nframes >= 3;
-    for (int y = 0; y < h; y++) {
-        int sx = -b * y + tx, sy = a * y + ty, i = y * w;
-        for (int X = 0; X < w; X++, i++, sx += a, sy += b) {
-            int ix = sx >> 16, iy = sy >> 16;
-            if ((unsigned)ix >= (unsigned)(w - 1) || (unsigned)iy >= (unsigned)(h - 1)) continue;
-            u32 fx = (sx >> 8) & 255, fy = (sy >> 8) & 255; int k = iy * w + ix, v[3], bad = 0;
-            u32 w11 = fx * fy, w10 = (fx << 8) - w11, w01 = (fy << 8) - w11, w00 = 65536 - w11 - w10 - w01;
-            for (int c = 0; c < 3; c++) { const u16 *q = S.cur[c] + k;
-                /* 16-bit samples times weights that sum to 65536: at most 65535<<16, fits u32 */
-                int t = (q[0] * w00 + q[1] * w10 + q[w] * w01 + q[w + 1] * w11) >> 16;
-                v[c] = t >= FULL ? 65535 : t + off[c] > 65535 ? 65535 : t + off[c]; }             /* what is burnt out stays so */
-            if (doclip && S.cnt[i] >= 3)
-                for (int c = 0; c < 3; c++) { int mean = stack_px(c, i), sig = mean - S.refbg[c]; if (sig < 0) sig = 0;
-                    if (v[c] - mean > lim0[c] + (sig >> 1)) { bad = 1; break; } }
-            if (bad) continue;
-            for (int c = 0; c < 3; c++) S.sum[c][i] += v[c] < 0 ? 0 : v[c];
-            S.cnt[i]++;
-        }
-    }
-    S.nframes++; S.total += S.lastN; noise_step(); return LS_OK;
+    A.a = (int)(x.a * 65536.f); A.b = (int)(x.b * 65536.f); A.tx = (int)(x.tx * 65536.f); A.ty = (int)(x.ty * 65536.f); A.first = 0; A.plain = !align; A.clip = (flags & LS_CLIP) && S.nframes >= 3;
+    for (int c = 0; c < 3; c++) { A.off[c] = S.refbg[c] - S.bg[c]; A.lim[c] = (S.sigma[c] * 4) >> 4; }
+    ls_phase = "add"; add(); S.nframes++; S.total += S.lastN; noise_step(); return LS_OK;
 }
 
 /* ---------------------------------------------------------------- dark */
 int ls_dark_begin(void) { S.darkOn = 0; ls_reset(); S.darkRun = 1; return LS_OK; }
-int ls_dark_add(void) { if (!S.w) return LS_E_FORMAT; int n = S.w * S.h;
-    for (int c = 0; c < 3; c++) for (int i = 0; i < n; i++) S.sum[c][i] += S.cur[c][i];
-    return ++S.darkN; }
+int ls_dark_add(void) { if (!S.w) return LS_E_FORMAT;
+    if (S.darkN >= MAXFRAMES) return LS_E_SIZE;
+    A.first = !S.darkN; A.plain = 1; A.clip = A.off[0] = A.off[1] = A.off[2] = 0; add(); return ++S.darkN; }
+static void dark_job(void *arg, int i, int who) { int b = (i + 1) * TILE < S.h ? (i + 1) * TILE : S.h;      /* as the level in the file, black included: what ls_load takes off before it adds PED */
+    for (int c = 0; c < 3; c++) for (int k = i * TILE * S.w; k < b * S.w; k++) S.dark[c][k] = clampi(stack_px(c, k) - PED + S.black4, 0, 65535); }
 int ls_dark_end(void) {
-    int n = S.w * S.h, N = S.darkN; if (!N) return LS_E_FORMAT;
+    int n = S.w * S.h; if (!S.darkN) return LS_E_FORMAT;
     for (int c = 0; c < 3; c++) if (!S.dark[c] && !(S.dark[c] = malloc(n * 2))) { ls_dark_clear(); ls_reset(); return LS_E_MEM; }
-    /* stored as raw level (black included), what ls_load subtracts before adding PED. */
-    for (int c = 0; c < 3; c++) for (int i = 0; i < n; i++) S.dark[c][i] = clampi((int)(S.sum[c][i] / N) - PED + S.black4, 0, 65535);
-    ls_reset(); S.darkOn = 1; return LS_OK;
+    par(dark_job, 0, (S.h + TILE - 1) / TILE); ls_reset(); S.darkOn = 1; return LS_OK;
 }
 void ls_dark_clear(void) { for (int c = 0; c < 3; c++) { free(S.dark[c]); S.dark[c] = 0; } S.darkOn = 0; }
 int ls_dark_save(const char *path, int tag) { if (!S.darkOn) return LS_E_FORMAT;
@@ -580,7 +654,7 @@ int ls_dark_save(const char *path, int tag) { if (!S.darkOn) return LS_E_FORMAT;
     close(fd); return rc > 0 ? LS_OK : LS_E_SHORT; }
 int ls_dark_load(const char *path, int tag) {
     int hd[4], fd = open(path, O_RD); if (fd < 0) return LS_E_OPEN;
-    if (read_full(fd, hd, 16) != 16 || hd[0] != 0x3144534c || hd[1] < 64 || hd[2] < 64 || hd[1] > 2000 || hd[2] > 2000) { close(fd); return LS_E_FORMAT; }
+    if (read_full(fd, hd, 16) != 16 || hd[0] != 0x3144534c || hd[1] < 64 || hd[2] < 64 || hd[1] > MAXW || hd[2] > CELL * MAXCY) { close(fd); return LS_E_FORMAT; }
     if (hd[3] != tag) { close(fd); return LS_E_SIZE; }
     if (alloc_planes(hd[1] * S.bin, hd[2] * S.bin, hd[1] * S.bin, S.bin) != LS_OK) { close(fd); return LS_E_SIZE; }
     int n = S.w * S.h * 2, rc = LS_OK;
@@ -613,6 +687,11 @@ static const int CAMERA[3][3] = {
 }, SRGB[3][3] = { { 1024, 0, 0 }, { 0, 1024, 0 }, { 0, 0, 1024 } };        /* live view is sRGB already */
 static float mtf(float m, float x) { if (x <= 0) return 0; if (x >= 1) return 1; return (m - 1) * x / ((2 * m - 1) * x - m); }
 
+static struct { float m, range, gain, lo, hi, mid; } U;
+static void lut_job(void *arg, int i, int who) {
+    int t = i >> 3; for (int k = (i & 7) * 512, n = k + 512; k < n; k++) {
+        float y = mtf(U.m, (t ? k * 16 : k) * U.gain / U.range); (t ? S.pre2 : S.pre1)[k] = (u8)(y * (LS_BINS - .01f));
+        (t ? S.lut2 : S.lut1)[k] = (u8)(mtf(U.mid, (y - U.lo) / (U.hi - U.lo)) * 255.f + .5f); } }
 static int build_lut(int sigma16, int white, const int *p) {
     /* input: signal above background (G units), shifted by sh */
     static const float target[11] = { 0, .06f, .08f, .10f, .125f, .15f, .18f, .22f, .26f, .31f, .37f };
@@ -620,17 +699,14 @@ static int build_lut(int sigma16, int white, const int *p) {
     int stretch = p[P_STRETCH]; float sh = sg * (4.5f - .4f * clampi(p[P_BLACK], 0, 10)), range = white + sh, xb = sh / range, m = .5f;
     if (stretch > 0) { m = mtf(target[clampi(stretch, 1, 10)], xb); }     /* mtf(m, xb) == target */
     static const float third[3] = { 1, 1.259921f, 1.587401f };
-    int g = clampi(p[P_GAIN], -12, 18) + 12; float gain = third[g % 3] * (1 << g / 3) / 16;
-    float lo = clampi(p[P_LOW], 0, 98) / 100.f, hi = clampi(p[P_HIGH], clampi(p[P_LOW], 0, 98) + 1, 100) / 100.f, mid = clampi(p[P_MID], 1, 99) / 100.f;
-    for (int t = 0; t < 2; t++) for (int i = 0; i < 4096; i++) {
-        float y = mtf(m, (t ? i * 16 : i) * gain / range); (t ? S.pre2 : S.pre1)[i] = (u8)(y * (LS_BINS - .01f));
-        (t ? S.lut2 : S.lut1)[i] = (u8)(mtf(mid, (y - lo) / (hi - lo)) * 255.f + .5f); }
-    return (int)sh;
+    int g = clampi(p[P_GAIN], -12, 18) + 12; U.m = m; U.range = range; U.gain = third[g % 3] * (1 << g / 3) / 16;
+    U.lo = clampi(p[P_LOW], 0, 98) / 100.f; U.hi = clampi(p[P_HIGH], clampi(p[P_LOW], 0, 98) + 1, 100) / 100.f; U.mid = clampi(p[P_MID], 1, 99) / 100.f;
+    par(lut_job, 0, 16); return (int)sh;
 }
 /* Light-pollution gradient: a quadratic surface through the cell medians, fitted with the
  * bright side rejected so that a nebula does not get subtracted. Replaces S.mesh by the model. */
-static void fit_gradient(int c, int sigma16) {
-    float k[6]; int nx = S.cx, ny = S.cy; static u8 use[MAXCY][MAXCX]; float tol = sigma16 / 16.f * .5f + 6; memset(use, 1, sizeof use);
+static void fit_job(void *sigma, int c, int who) {
+    float k[6]; int nx = S.cx, ny = S.cy; static u8 uses[3][MAXCY][MAXCX]; u8 (*use)[MAXCX] = uses[c]; float tol = ((int *)sigma)[c] / 16.f * .5f + 6; memset(use, 1, sizeof uses[0]);
     if (nx * ny < 24) return;
     for (int it = 0; it < 6; it++) {
         float m[6][7]; for (int a = 0; a < 6; a++) for (int b = 0; b < 7; b++) m[a][b] = 0;
@@ -655,25 +731,20 @@ static void fit_gradient(int c, int sigma16) {
 
 /* ---- display. The camera's processor has no floating point, no fast division and a small cache, so the picture is made a
  * source row at a time, and whatever is the same along a row or a column is worked out beforehand. */
-#define MAXW (CELL * MAXCX)
-static void mean_row(int stack, int c, int y, int x0, int x1, u16 *out) {      /* averages of one row, out[x0..x1) */
-    int o = y * S.w; if (!stack) { memcpy(out + x0, S.cur[c] + o + x0, (x1 - x0) * 2); return; }
-    const u32 *s = S.sum[c] + o; const u16 *n = S.cnt + o; int N = S.nframes; u32 q = N > 1 ? S.recip[N] : 0, half = N / 2;
-    if (N == 1) { for (int x = x0; x < x1; x++) out[x] = n[x] ? s[x] : PED; return; }
-    for (int x = x0; x < x1; x++) { int k = n[x];
-        if (k == N) out[x] = (u16)((u64)(s[x] + half) * q >> 32);
-        else out[x] = k > 1 ? (u16)((u64)(s[x] + k / 2) * S.recip[k] >> 32) : k ? s[x] : PED; }
+static void mean_rows(int stack, int y, int x0, int x1, u16 *a, u16 *b, u16 *c) {      /* one row, [x0..x1), in the three colours */
+    int o = y * S.w, n = (x1 - x0) * 2; if (!stack) { memcpy(a + x0, S.cur[0] + o + x0, n); memcpy(b + x0, S.cur[1] + o + x0, n); memcpy(c + x0, S.cur[2] + o + x0, n); return; }
+    const u32 *p = S.px + 2 * (o + x0); for (int x = x0; x < x1; x++, p += 2) { a[x] = (M0(p) + 8) >> 4; b[x] = (M1(p) + 8) >> 4; c[x] = (M2(p) + 8) >> 4; }
 }
 
 /* Where the signal is near the noise, colour comes from a map of a quarter of the size, blurred: the eye does not miss fine colour
  * there, and the red/blue speckle goes away. Stars are left out of it: they would colour the sky around them. */
-static int chrStrong;
-static int build_chroma(int stack, int lim, int strong) {
-    int w = S.w / 4, h = S.h / 4, n = w * h; static u16 row[3][4][MAXW], blur[2][MAXW / 4];
-    if (chrN < n) { free(chr); chr = malloc(n * 6); chrN = chr ? n : 0; if (!chr) return 0; }
-    chrStrong = strong;
-    for (int y = 0; y < h; y++) {
-        for (int c = 0; c < 3; c++) for (int j = 0; j < 4; j++) mean_row(stack, c, y * 4 + j, 0, w * 4, row[c][j]);
+static int chrStrong; static struct { int stack, lim, strong; } C;
+#define PT(n) 0xffffffffu / (n) + 1
+static const u32 part16[16] = { 0, 0xffffffffu, PT(2), PT(3), PT(4), PT(5), PT(6), PT(7), PT(8), PT(9), PT(10), PT(11), PT(12), PT(13), PT(14), PT(15) };      /* 2^32 / n, rounded up */
+static void chroma_job(void *arg, int i, int who) {
+    int w = S.w / 4, h = S.h / 4, n = w * h, lim = C.lim, end = (i + 1) * 4 < h ? (i + 1) * 4 : h; u16 (*row)[RING][MAXW] = hand[who].rows;
+    for (int y = i * 4; y < end; y++) {
+        for (int j = 0; j < 4; j++) mean_rows(C.stack, y * 4 + j, 0, w * 4, row[0][j], row[1][j], row[2][j]);
         u16 *o = chr + y * w;
         for (int x = 0; x < w; x++) { int L[16], k = 0, least = 1 << 20, most = 0, a = 0, s0 = 0, s1 = 0, s2 = 0;
             for (int j = 0; j < 4; j++) { const u16 *r = row[0][j] + x * 4, *g = row[1][j] + x * 4, *b = row[2][j] + x * 4;
@@ -681,43 +752,150 @@ static int build_chroma(int stack, int lim, int strong) {
                     if (v > most) most = v; } }
             int top = least + 4 * lim; if (most > top + 16 * lim) top -= lim;        /* the darkest of 16 is about 2 sigma down; bright stars have wide skirts */
             for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) if (L[j * 4 + i] <= top) { s0 += row[0][j][x * 4 + i]; s1 += row[1][j][x * 4 + i]; s2 += row[2][j][x * 4 + i]; a++; }
-            if (a == 16) { o[x] = s0 >> 4; o[n + x] = s1 >> 4; o[2 * n + x] = s2 >> 4; } else { o[x] = s0 / a; o[n + x] = s1 / a; o[2 * n + x] = s2 / a; } }
+            if (a == 16) { o[x] = s0 >> 4; o[n + x] = s1 >> 4; o[2 * n + x] = s2 >> 4; } else { u32 v = part16[a]; o[x] = (u64)s0 * v >> 32; o[n + x] = (u64)s1 * v >> 32; o[2 * n + x] = (u64)s2 * v >> 32; } }
     }
-    for (int c = 0; c < 3; c++) for (int pass = 0; pass <= strong; pass++) {
-        u16 *o = chr + c * n;                              /* 1 2 1 both ways, in place with two rows in hand */
+}
+static void blur_job(void *arg, int c, int who) {
+    static u16 blurs[3][2][MAXW / 4]; u16 (*blur)[MAXW / 4] = blurs[c]; int w = S.w / 4, h = S.h / 4; u16 *o = chr + c * w * h;
+    for (int pass = 0; pass <= C.strong; pass++) {             /* 1 2 1 both ways, in place with two rows in hand */
         for (int y = 1; y < h - 1; y++) { u16 *b = blur[y & 1]; const u16 *q = o + y * w;
             for (int x = 1; x < w - 1; x++) b[x] = (q[x-w-1] + q[x-w+1] + q[x+w-1] + q[x+w+1] + 2 * (q[x-w] + q[x+w] + q[x-1] + q[x+1]) + 4 * q[x]) >> 4;
             if (y > 1) memcpy(o + (y - 1) * w + 1, blur[~y & 1] + 1, (w - 2) * 2); }
         memcpy(o + (h - 2) * w + 1, blur[h & 1] + 1, (w - 2) * 2);
     }
-    return 1;
+}
+static int build_chroma(int stack, int lim, int strong) {
+    int w = S.w / 4, h = S.h / 4, n = w * h;
+    if (chrN < n) { free(chr); chr = malloc(n * 6); chrN = chr ? n : 0; if (!chr) return 0; }
+    chrStrong = C.strong = strong; C.stack = stack; C.lim = lim; par(chroma_job, 0, (h + 3) / 4); par(blur_job, 0, 3); return 1;
 }
 /* background at source column x of a row whose cells are in rc (value * 256) */
 static int bg_at(const u32 *rc, int cell, int frac) { return (rc[cell] * (256 - frac) + rc[cell + 1] * frac) >> 16; }
 
-static u32 *strip;                                    /* the rows that go into a JPEG next */
 #define PRE(v) ((v) <= 0 ? 0 : (v) < 4096 ? S.pre1[v] : S.pre2[((v) > 65535 ? 65535 : (v)) >> 4])
 void ls_histogram(int *o) { memcpy(o, S.hist, sizeof S.hist); }
 
-#define RING 8                                        /* rows in hand */
-/* into dst, or as a JPEG of the same size */
-static int draw(u16 *dst, Jpeg *jpg, int dw, int dh, const int *p, int source) {
+/* a picture that is being drawn: what is the same for all of it, for its columns, and then row by row */
+static struct {
+    u16 *dst; int w, h, dw, dh, stack, draft, night, low, step, x0, y0, K, H, W, kdiv, hdiv, mode, cw, ch, cn, nz, nzk, top, useChr, white, sh, sat, dx0, dx1, sx0, sx1, m0, m1;
+    int bg[3], gain[3], burnt[3], ky[3]; const int (*CM)[3];
+    u16 xs[MAXW], hxs[MAXW], lxs[MAXW]; u8 cellOf[MAXW], fracOf[MAXW], lfs[MAXW];
+} D;
+/* 64 * a / b without a division, for a < b * 8 and 2^17: from the first nine bits of b */
+static inline int ratio(int a, int b) { if (a <= 0 || b <= 0) return 0;
+    int z = 23 - __builtin_clz(b); u32 m = z >= 0 ? (u32)b >> z : (u32)b << -z; return (int)((u32)a * over[m - 256] >> (16 + z)); }
+/* the background along the row sy of the stack, and where the first colour burns out there */
+static int bg_row(int sy, u32 rc[3][MAXCX + 1]) {
+    if (D.mode != 2) { for (int c = 0; c < 3; c++) for (int i = 0; i <= S.cx; i++) rc[c][i] = (u32)(D.mode == 0 ? PED : D.bg[c]) << 8;
+        return D.white; }
+    int my = clampi((int)(((sy * S.cy) << 8) / D.h) - 128, 0, (S.cy - 1) << 8), mj = my >> 8, f = my & 255, mj1 = mj + 1 < S.cy ? mj + 1 : mj, top = D.white;
+    for (int c = 0; c < 3; c++) { for (int i = 0; i < S.cx; i++) { rc[c][i] = S.mesh[c][mj][i] * (256 - f) + S.mesh[c][mj1][i] * f; int t = (65535 - (int)(rc[c][i] >> 8)) * (D.gain[c] >> 2) >> 6; if (t < top) top = t; }
+        rc[c][S.cx] = rc[c][S.cx - 1]; }
+    return top < 4096 ? 4096 : top;
+}
+/* one row, into d for the screen or into px, 0xRRGGBB, for a JPEG */
+static void draw_row(Hand *F, int y, u16 *d, u32 *px) {
     static const u8 bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-    static u16 xs[MAXW], hxs[MAXW], lxs[MAXW], rows[3][RING][MAXW]; static u8 cellOf[MAXW], fracOf[MAXW], lfs[MAXW]; static int chroma[2][MAXW / 4][3], tint[MAXW / 4][3];
-    int w = S.w, h = S.h, stack = source == 0; if (!w || (!dst && !jpg) || dw > MAXW || (stack && !S.nframes)) return LS_E_FORMAT;
-    const int (*CM)[3] = S.live ? SRGB : CAMERA;
-    ls_phase = "render"; static int bg[3], sg[3], fitted; static u16 cells[3][MAXCY][MAXCX];
-    int same = stack && S.drawn && fitted == (p[P_BG] == 2), draft = p[P_DRAFT] != 0;
+    int w = D.w, h = D.h, dw = D.dw, dx0 = D.dx0, dx1 = D.dx1, sx0 = D.sx0, sx1 = D.sx1, draft = D.draft, K = D.K, H = D.H, W = D.W, kdiv = D.kdiv, hdiv = D.hdiv, useChr = D.useChr, nz = D.nz, nzk = D.nzk, top = D.top, sh = D.sh, sat = D.sat;
+    const int (*CM)[3] = D.CM, *gain = D.gain, *ky = D.ky; const u32 (*rc)[MAXCX + 1] = (const u32 (*)[MAXCX + 1])F->rc;
+    int syq = D.y0 + y * D.step, sy = syq >> 12;
+    if (px) memset(px, 0, dw * 4);
+    if (draft && y + 1 < D.dh) memset(d + dw, 0, dw * 2);
+    if (syq < 0 || sy >= h || dx1 <= dx0) { if (!px) memset(d, 0, dw * 2); return; }
+    if (!px) { if (dx0) memset(d, 0, dx0 * 2);
+        if (dx1 < dw) memset(d + dx1, 0, (dw - dx1) * 2); }
+    int ya = clampi(sy - (K - 1) / 2, 0, h - K), yh = clampi(ya - H, 0, h - W);
+    for (int k = yh; k < yh + W; k++) if (F->have[k % RING] != k) { int i = k % RING; F->have[i] = k; mean_rows(D.stack, k, sx0, sx1, F->rows[0][i], F->rows[1][i], F->rows[2][i]);
+        for (int c = 0; c < 3; c++) { u16 *o = F->rows[c][i]; int t = D.burnt[c]; if (t < 65535) for (int x = sx0; x < sx1; x++) if (o[x] > t) o[x] = t; } }
+    if (sy != F->lastSy) { if (F->lastSy < 0 || D.mode == 2) F->top3 = bg_row(sy, F->rc);
+        F->lastSy = sy; }
+    int top3 = F->top3, v = clampi((2 * ya + K - 4) * 32, 0, (D.ch - 1) * 256 - 1);
+    if (useChr && v != F->lastV) { F->lastV = v; int ly = v >> 8, f = v & 255;       /* colour minus brightness of the map, between the two rows of it this one is between */
+        for (int k = ly; k < ly + 2; k++) if (F->lastLy[k & 1] != k) { F->lastLy[k & 1] = k; const u16 *q = chr + k * D.cw; int (*to)[3] = F->chroma[k & 1]; u32 rk[3][MAXCX + 1]; int topk = bg_row(k * 4 + 2, rk);
+            for (int x = D.m0; x < D.m1; x++) { int t[3], mx = clampi(((x * 4 + 2) * S.cx << 8) / w - 128, 0, (S.cx - 1) << 8);
+                for (int c = 0; c < 3; c++) t[c] = clampi((q[c * D.cn + x] - bg_at(rk[c], mx >> 8, mx & 255)) * gain[c] >> 8, -8192, topk);
+                int a = (CM[0][0] * t[0] + CM[0][1] * t[1] + CM[0][2] * t[2]) >> 10, b = (CM[1][0] * t[0] + CM[1][1] * t[1] + CM[1][2] * t[2]) >> 10,
+                    e = (CM[2][0] * t[0] + CM[2][1] * t[1] + CM[2][2] * t[2]) >> 10, Y = (a * 77 + b * 150 + e * 29) >> 8;
+                to[x][0] = (a - Y) * sat >> 8; to[x][1] = (b - Y) * sat >> 8; to[x][2] = (e - Y) * sat >> 8; } }
+        const int (*a)[3] = (const int (*)[3])F->chroma[ly & 1], (*b)[3] = (const int (*)[3])F->chroma[~ly & 1];
+        for (int x = D.m0; x < D.m1; x++) for (int c = 0; c < 3; c++) F->tint[x][c] = a[x][c] + (((b[x][c] - a[x][c]) >> 4) * f >> 4); }
+    const u16 *R[4], *G[4], *B[4], *hr[3][RING]; for (int k = 0; k < K; k++) { int i = (ya + k) % RING; R[k] = F->rows[0][i]; G[k] = F->rows[1][i]; B[k] = F->rows[2][i]; }
+    for (int k = 0; k < W; k++) for (int c = 0; c < 3; c++) hr[c][k] = F->rows[c][(yh + k) % RING];
+    const u8 *dith = bayer[(y >> draft) & 3]; int night = D.night, low = D.low, count = !(y & 3);
+    for (int x = dx0; x < dx1; x += 1 + draft) {
+        int xa = D.xs[x], t0, t1, t2;
+        if (K == 1) { t0 = R[0][xa]; t1 = G[0][xa]; t2 = B[0][xa]; }
+        else if (K == 2) { t0 = (R[0][xa] + R[0][xa + 1] + R[1][xa] + R[1][xa + 1]) >> 2; t1 = (G[0][xa] + G[0][xa + 1] + G[1][xa] + G[1][xa + 1]) >> 2;
+            t2 = (B[0][xa] + B[0][xa + 1] + B[1][xa] + B[1][xa + 1]) >> 2; }
+        else { u32 a = 0, b = 0, e = 0; for (int k = 0; k < K; k++) for (int q = xa; q < xa + K; q++) { a += R[k][q]; b += G[k][q]; e += B[k][q]; }
+            t0 = (int)((u64)a * kdiv >> 16); t1 = (int)((u64)b * kdiv >> 16); t2 = (int)((u64)e * kdiv >> 16); }
+        int ce = D.cellOf[x], f = D.fracOf[x], b0 = bg_at(rc[0], ce, f), b1 = bg_at(rc[1], ce, f), b2 = bg_at(rc[2], ce, f); t0 -= b0; t1 -= b1; t2 -= b2;
+        int r, g, bl, Y = (ky[0] * (t0 >> 2) + ky[1] * (t1 >> 2) + ky[2] * (t2 >> 2)) >> 8, co[3];
+        if (useChr && Y < top) { const int *a = F->tint[D.lxs[x]], *b = a + 3; int q = D.lfs[x]; for (int c = 0; c < 3; c++) co[c] = a[c] + (((b[c] - a[c]) >> 4) * q >> 4); }
+        if (useChr && Y <= nz) { r = Y + co[0]; g = Y + co[1]; bl = Y + co[2]; }          /* most of the sky */
+        else {
+            if (H) { u32 a = 0, b = 0, e = 0; int q = D.hxs[x];                      /* colour from a wider place, in proportion to the brightness of this one */
+                for (int k = 0; k < W; k++) { const u16 *i = hr[0][k] + q, *j = hr[1][k] + q, *l = hr[2][k] + q; for (int n = 0; n < W; n++) { a += i[n]; b += j[n]; e += l[n]; } }
+                t0 = (int)((u64)a * hdiv >> 16) - b0; t1 = (int)((u64)b * hdiv >> 16) - b1; t2 = (int)((u64)e * hdiv >> 16) - b2; }
+            t0 = t0 * gain[0] >> 8; t2 = t2 * gain[2] >> 8; if (t0 > top3) t0 = top3;
+            if (t1 > top3) t1 = top3;
+            if (t2 > top3) t2 = top3;
+            r = (CM[0][0] * t0 + CM[0][1] * t1 + CM[0][2] * t2) >> 10; g = (CM[1][0] * t0 + CM[1][1] * t1 + CM[1][2] * t2) >> 10;
+            bl = (CM[2][0] * t0 + CM[2][1] * t1 + CM[2][2] * t2) >> 10; int y3 = (r * 77 + g * 150 + bl * 29) >> 8;
+            r = (r - y3) * sat >> 8; g = (g - y3) * sat >> 8; bl = (bl - y3) * sat >> 8;
+            if (!H) Y = y3;
+            else if (y3 * 8 <= Y) { int q = y3 * 64 <= Y ? 0 : 8; r *= q; g *= q; bl *= q; }
+            else { int q = ratio(Y, y3); r = (r >> 2) * q >> 4; g = (g >> 2) * q >> 4; bl = (bl >> 2) * q >> 4; }
+            if (useChr && Y < top) { int a = clampi((Y - nz) * nzk >> 8, 0, 256), b = 256 - a;      /* 0 in the noise, 256 well above it */
+                r = (co[0] * b + r * a) >> 8; g = (co[1] * b + g * a) >> 8; bl = (co[2] * b + bl * a) >> 8; }
+            r += Y; g += Y; bl += Y;
+        }
+        r += sh; g += sh; bl += sh;
+        if (count && !(x & 3)) { int i0 = PRE(r), i1 = PRE(g), i2 = PRE(bl); F->hist[0][i0]++; F->hist[1][i1]++; F->hist[2][i2]++; F->hist[3][(i0 * 77 + i1 * 150 + i2 * 29) >> 8]++; }
+        r = r <= 0 ? 0 : r < 4096 ? S.lut1[r] : S.lut2[(r > 65535 ? 65535 : r) >> 4];
+        g = g <= 0 ? 0 : g < 4096 ? S.lut1[g] : S.lut2[(g > 65535 ? 65535 : g) >> 4];
+        bl = bl <= 0 ? 0 : bl < 4096 ? S.lut1[bl] : S.lut2[(bl > 65535 ? 65535 : bl) >> 4];
+        if (night) { r = (r * 77 + g * 150 + bl * 29) >> 8; g = bl = 0; }
+        if (px) { px[x] = (u32)r << 16 | g << 8 | bl; continue; }
+        int di = dith[(x >> draft) & 3]; u32 to;
+        if (low) {                                     /* the camera's RGBA4444 framebuffer: dither to 4 bits here */
+            r += di; g += di; bl += di; r = r > 255 ? 15 : r >> 4; g = g > 255 ? 15 : g >> 4; bl = bl > 255 ? 15 : bl >> 4;
+            if (night) g = bl = 0;
+            to = (r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | (bl << 1 | bl >> 3);
+        } else {
+            r += di >> 1; g += di >> 2; bl += di >> 1;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (bl > 255) bl = 255;
+            to = (r >> 3) << 11 | (g >> 2) << 5 | bl >> 3; }
+        d[x] = to;
+        if (draft && x + 1 < dx1) d[x + 1] = to;
+    }
+    if (draft && y + 1 < D.dh) memcpy(d + dw, d, dw * 2);
+}
+static void draw_begin(void) {                        /* nothing of this picture is in anyone's hands yet */
+    memset(S.hist, 0, sizeof S.hist);
+    for (int k = 0; k < CREW; k++) { Hand *F = hand + k; for (int i = 0; i < RING; i++) F->have[i] = -1;
+        F->lastLy[0] = F->lastLy[1] = F->lastV = F->lastSy = -1; memset(F->hist, 0, sizeof F->hist); }
+}
+static void draw_end(void) { for (int k = 0; k < CREW; k++) for (int c = 0; c < LS_HISTS; c++) for (int i = 0; i < LS_BINS; i++) S.hist[c][i] += hand[k].hist[c][i]; }
+static void draw_job(void *arg, int i, int who) { int end = (i + 1) * TILE < D.dh ? (i + 1) * TILE : D.dh;
+    for (int y = i * TILE; y < end; y += 1 + D.draft) draw_row(hand + who, y, D.dst + y * D.dw, 0); }
+
+static int draw_setup(int dw, int dh, const int *p, int source) {
+    int w = S.w, h = S.h, stack = source == 0; if (!w || dw > MAXW || (stack && !S.nframes)) return LS_E_FORMAT;
+    const int (*CM)[3] = S.live ? SRGB : CAMERA; int *bg = D.bg, *gain = D.gain;
+    ls_phase = "render"; static int sg[3], fitted; static u16 cells[3][MAXCY][MAXCX];
+    int same = stack && S.drawn && fitted == (p[P_BG] == 2);
     if (!same) measure_bg(stack, bg, sg, 5); else memcpy(S.mesh, cells, sizeof cells);
-    int gain[3] = { S.wbR * clampi(p[P_RGAIN], 20, 300) / 100, 256, S.wbB * clampi(p[P_BGAIN], 20, 300) / 100 };
+    gain[0] = S.wbR * clampi(p[P_RGAIN], 20, 300) / 100; gain[1] = 256; gain[2] = S.wbB * clampi(p[P_BGAIN], 20, 300) / 100;
     /* white: where the first colour burns out. Cutting all three there keeps burnt-out parts white instead of pink */
     int white = 61439; for (int c = 0; c < 3; c++) { int t = (65535 - bg[c]) * (gain[c] >> 2) >> 6; if (t < white) white = t; }
     if (white < 4096) white = 4096;
-    int burnt[3]; for (int c = 0; c < 3; c++) burnt[c] = clampi(bg[c] + (int)(((u32)white << 8) / (gain[c] > 0 ? gain[c] : 1)), 0, 65535);      /* and before pixels are averaged */
+    for (int c = 0; c < 3; c++) D.burnt[c] = clampi(bg[c] + (int)(((u32)white << 8) / (gain[c] > 0 ? gain[c] : 1)), 0, 65535);      /* and before pixels are averaged */
     /* A stretch that follows the noise shows ever fainter light and always the same grain; one that stays shows the grain go */
     int ref = sg[1], hold = stack ? p[P_HOLD] : 0; if (hold && S.sigma1 > ref) ref = hold > 1 ? S.sigma1 : (int)fsqrt_((float)ref * S.sigma1);
-    int sh = build_lut(ref, white, p), top3; memset(S.hist, 0, sizeof S.hist);
-    int sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
+    D.sh = build_lut(ref, white, p); D.sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
     int step, x0, y0, K, zoom = p[P_ZOOM];
     if (zoom == 0) { int s1 = (w << 12) / dw, s2 = (h << 12) / dh; step = s1 > s2 ? s1 : s2; x0 = ((w << 12) - dw * step) / 2; y0 = ((h << 12) - dh * step) / 2; }
     else { step = zoom == 1 ? 4096 : zoom == 2 ? 2048 : 1024; x0 = p[P_PANX] * (w << 2) - dw * step / 2; y0 = p[P_PANY] * (h << 2) - dh * step / 2;
@@ -728,125 +906,53 @@ static int draw(u16 *dst, Jpeg *jpg, int dw, int dh, const int *p, int source) {
     /* colour noise: 0 as it is, 1 the sky from the map, 2 also one colour for each star, from all of it, 3 more of both */
     int level = clampi(p[P_COLOUR], 0, 3), H = level < 2 ? 0 : level - 1; if (K + 2 * H > RING) H = (RING - K) / 2;
     if (K + 2 * H > w || K + 2 * H > h) H = 0;
-    int W = K + 2 * H, kdiv = 65536 / (K * K), hdiv = 65536 / (W * W), mode = p[P_BG], cw = w / 4, ch = h / 4, cn = cw * ch;
-    int nz = (sg[1] >> 4) * 2 + 4; if (level == 3) nz += nz >> 1;
-    int nzk = (256 << 8) / (nz * 3), top = nz * 4 + 2, useChr = level == 0 ? 0 : S.drawn && stack && chr && chrStrong == (level == 3) ? 1 : build_chroma(stack, (sg[1] >> 4) * 3 + 6, level == 3);
-    if (!same) { if (mode == 2) for (int c = 0; c < 3; c++) fit_gradient(c, sg[c]);
+    int W = K + 2 * H, mode = p[P_BG], cw = w / 4, ch = h / 4, nz = (sg[1] >> 4) * 2 + 4; if (level == 3) nz += nz >> 1;
+    D.useChr = level == 0 ? 0 : S.drawn && stack && chr && chrStrong == (level == 3) ? 1 : build_chroma(stack, (sg[1] >> 4) * 3 + 6, level == 3);
+    if (!same) { if (mode == 2) par(fit_job, sg, 3);
         memcpy(cells, S.mesh, sizeof cells); fitted = mode == 2; }
     if (level == 0 && !same) chrStrong = -1;           /* the map is of another stack */
     S.drawn = stack;
     /* camera RGB to brightness in one step: luminance weights x colour matrix x gains, Q10 */
-    int ky[3]; for (int c = 0; c < 3; c++) ky[c] = (((CM[0][c] * 77 + CM[1][c] * 150 + CM[2][c] * 29) >> 8) * gain[c]) >> 8;
+    for (int c = 0; c < 3; c++) D.ky[c] = (((CM[0][c] * 77 + CM[1][c] * 150 + CM[2][c] * 29) >> 8) * gain[c]) >> 8;
 
     int dx0 = dw, dx1 = 0, sx1 = 0, sx0 = w;           /* the columns that fall on the picture */
     for (int x = 0; x < dw; x++) { int sxq = x0 + x * step, sx = sxq >> 12; if (sxq < 0 || sx >= w) continue;
         if (x < dx0) dx0 = x;
-        dx1 = x + 1; int xa = clampi(sx - (K - 1) / 2, 0, w - K), xh = clampi(xa - H, 0, w - W); xs[x] = xa; hxs[x] = xh;
-        int u = clampi((2 * xa + K - 4) * 32, 0, (cw - 1) * 256 - 1); lxs[x] = u >> 8; lfs[x] = u & 255;      /* between which two of the map, in 1/256 */
+        dx1 = x + 1; int xa = clampi(sx - (K - 1) / 2, 0, w - K), xh = clampi(xa - H, 0, w - W); D.xs[x] = xa; D.hxs[x] = xh;
+        int u = clampi((2 * xa + K - 4) * 32, 0, (cw - 1) * 256 - 1); D.lxs[x] = u >> 8; D.lfs[x] = u & 255;      /* between which two of the map, in 1/256 */
         if (xh < sx0) sx0 = xh;
         if (xh + W > sx1) sx1 = xh + W;
-        int mx = clampi(((sx * S.cx) << 8) / w - 128, 0, (S.cx - 1) << 8); cellOf[x] = mx >> 8; fracOf[x] = mx & 255; }
-    int m0 = clampi((sx0 >> 2) - 1, 0, cw), m1 = clampi((sx1 >> 2) + 2, 0, cw);       /* and of the map */
-    int have[RING], lastLy[2] = { -1, -1 }, lastV = -1, lastMy = -1; u32 rc[3][MAXCX + 1]; for (int i = 0; i < RING; i++) have[i] = -1;
-    for (int c = 0; c < 3; c++) for (int i = 0; i <= S.cx; i++) rc[c][i] = (u32)(mode == 0 ? PED : bg[c]) << 8;
-    top3 = white; int jm = jpg ? (jpg->half ? 15 : 7) : 0;
-    for (int y = 0; y < dh; y += 1 + draft) {
-        int syq = y0 + y * step, sy = syq >> 12; u16 *d = dst + (jpg ? 0 : y * dw); u32 *D = jpg ? strip + (y & jm) * dw : 0;
-        if (jpg) memset(D, 0, dw * 4);
-        if (draft && y + 1 < dh) memset(d + dw, 0, dw * 2);
-        if (syq < 0 || sy >= h || dx1 <= dx0) { if (!jpg) memset(d, 0, dw * 2); goto next; }
-        if (!jpg) { if (dx0) memset(d, 0, dx0 * 2);
-            if (dx1 < dw) memset(d + dx1, 0, (dw - dx1) * 2); }
-        {
-        int ya = clampi(sy - (K - 1) / 2, 0, h - K), yh = clampi(ya - H, 0, h - W);
-        for (int k = yh; k < yh + W; k++) if (have[k % RING] != k) { for (int c = 0; c < 3; c++) { u16 *o = rows[c][k % RING]; int t = burnt[c]; mean_row(stack, c, k, sx0, sx1, o);
-                if (t < 65535) for (int x = sx0; x < sx1; x++) if (o[x] > t) o[x] = t; }
-            have[k % RING] = k; }
-        int my = clampi((int)(((sy * S.cy) << 8) / h) - 128, 0, (S.cy - 1) << 8), newBg = mode == 2 && my != lastMy;
-        if (newBg) { int mj = my >> 8, f = my & 255, mj1 = mj + 1 < S.cy ? mj + 1 : mj; lastMy = my;
-            for (int c = 0; c < 3; c++) { for (int i = 0; i < S.cx; i++) rc[c][i] = S.mesh[c][mj][i] * (256 - f) + S.mesh[c][mj1][i] * f;
-                rc[c][S.cx] = rc[c][S.cx - 1]; }
-            top3 = white; for (int c = 0; c < 3; c++) for (int i = 0; i < S.cx; i++) { int t = (65535 - (int)(rc[c][i] >> 8)) * (gain[c] >> 2) >> 6; if (t < top3) top3 = t; }
-            if (top3 < 4096) top3 = 4096; }
-        int v = clampi((2 * ya + K - 4) * 32, 0, (ch - 1) * 256 - 1);
-        if (useChr && v != lastV) { lastV = v; int ly = v >> 8, f = v & 255;       /* colour minus brightness of the map, between the two rows of it this one is between */
-            for (int k = ly; k < ly + 2; k++) if (lastLy[k & 1] != k) { lastLy[k & 1] = k; const u16 *q = chr + k * cw; int (*to)[3] = chroma[k & 1];
-                for (int x = m0; x < m1; x++) { int t[3], mx = clampi(((x * 4 + 2) * S.cx << 8) / w - 128, 0, (S.cx - 1) << 8);
-                    for (int c = 0; c < 3; c++) t[c] = clampi((q[c * cn + x] - bg_at(rc[c], mx >> 8, mx & 255)) * gain[c] >> 8, -8192, top3);
-                    int a = (CM[0][0] * t[0] + CM[0][1] * t[1] + CM[0][2] * t[2]) >> 10, b = (CM[1][0] * t[0] + CM[1][1] * t[1] + CM[1][2] * t[2]) >> 10,
-                        e = (CM[2][0] * t[0] + CM[2][1] * t[1] + CM[2][2] * t[2]) >> 10, Y = (a * 77 + b * 150 + e * 29) >> 8;
-                    to[x][0] = (a - Y) * sat >> 8; to[x][1] = (b - Y) * sat >> 8; to[x][2] = (e - Y) * sat >> 8; } }
-            const int (*a)[3] = (const int (*)[3])chroma[ly & 1], (*b)[3] = (const int (*)[3])chroma[~ly & 1];
-            for (int x = m0; x < m1; x++) for (int c = 0; c < 3; c++) tint[x][c] = a[x][c] + (((b[x][c] - a[x][c]) >> 4) * f >> 4); }
-        const u16 *R[4], *G[4], *B[4], *hr[3][RING]; for (int k = 0; k < K; k++) { int i = (ya + k) % RING; R[k] = rows[0][i]; G[k] = rows[1][i]; B[k] = rows[2][i]; }
-        for (int k = 0; k < W; k++) for (int c = 0; c < 3; c++) hr[c][k] = rows[c][(yh + k) % RING];
-        const u8 *dith = bayer[(y >> draft) & 3]; int night = p[P_NIGHT], low = p[P_DEPTH4], count = !(y & 3);
-        for (int x = dx0; x < dx1; x += 1 + draft) {
-            int xa = xs[x], t0, t1, t2;
-            if (K == 1) { t0 = R[0][xa]; t1 = G[0][xa]; t2 = B[0][xa]; }
-            else if (K == 2) { t0 = (R[0][xa] + R[0][xa + 1] + R[1][xa] + R[1][xa + 1]) >> 2; t1 = (G[0][xa] + G[0][xa + 1] + G[1][xa] + G[1][xa + 1]) >> 2;
-                t2 = (B[0][xa] + B[0][xa + 1] + B[1][xa] + B[1][xa + 1]) >> 2; }
-            else { u32 a = 0, b = 0, e = 0; for (int k = 0; k < K; k++) for (int q = xa; q < xa + K; q++) { a += R[k][q]; b += G[k][q]; e += B[k][q]; }
-                t0 = (int)((u64)a * kdiv >> 16); t1 = (int)((u64)b * kdiv >> 16); t2 = (int)((u64)e * kdiv >> 16); }
-            int ce = cellOf[x], f = fracOf[x], b0 = bg_at(rc[0], ce, f), b1 = bg_at(rc[1], ce, f), b2 = bg_at(rc[2], ce, f); t0 -= b0; t1 -= b1; t2 -= b2;
-            int r, g, bl, Y = (ky[0] * (t0 >> 2) + ky[1] * (t1 >> 2) + ky[2] * (t2 >> 2)) >> 8, co[3];
-            if (useChr && Y < top) { const int *a = tint[lxs[x]], *b = a + 3; int q = lfs[x]; for (int c = 0; c < 3; c++) co[c] = a[c] + (((b[c] - a[c]) >> 4) * q >> 4); }
-            if (useChr && Y <= nz) { r = Y + co[0]; g = Y + co[1]; bl = Y + co[2]; }          /* most of the sky */
-            else {
-                if (H) { u32 a = 0, b = 0, e = 0; int q = hxs[x];                      /* colour from a wider place, in proportion to the brightness of this one */
-                    for (int k = 0; k < W; k++) { const u16 *i = hr[0][k] + q, *j = hr[1][k] + q, *l = hr[2][k] + q; for (int n = 0; n < W; n++) { a += i[n]; b += j[n]; e += l[n]; } }
-                    t0 = (int)((u64)a * hdiv >> 16) - b0; t1 = (int)((u64)b * hdiv >> 16) - b1; t2 = (int)((u64)e * hdiv >> 16) - b2; }
-                t0 = t0 * gain[0] >> 8; t2 = t2 * gain[2] >> 8; if (t0 > top3) t0 = top3;
-                if (t1 > top3) t1 = top3;
-                if (t2 > top3) t2 = top3;
-                r = (CM[0][0] * t0 + CM[0][1] * t1 + CM[0][2] * t2) >> 10; g = (CM[1][0] * t0 + CM[1][1] * t1 + CM[1][2] * t2) >> 10;
-                bl = (CM[2][0] * t0 + CM[2][1] * t1 + CM[2][2] * t2) >> 10; int y3 = (r * 77 + g * 150 + bl * 29) >> 8;
-                r = (r - y3) * sat >> 8; g = (g - y3) * sat >> 8; bl = (bl - y3) * sat >> 8;
-                if (!H) Y = y3;
-                else if (y3 * 8 <= Y) { int q = y3 * 64 <= Y ? 0 : 8; r *= q; g *= q; bl *= q; }
-                else { int q = (Y << 6) / y3; r = (r >> 2) * q >> 4; g = (g >> 2) * q >> 4; bl = (bl >> 2) * q >> 4; }
-                if (useChr && Y < top) { int a = clampi((Y - nz) * nzk >> 8, 0, 256), b = 256 - a;      /* 0 in the noise, 256 well above it */
-                    r = (co[0] * b + r * a) >> 8; g = (co[1] * b + g * a) >> 8; bl = (co[2] * b + bl * a) >> 8; }
-                r += Y; g += Y; bl += Y;
-            }
-            r += sh; g += sh; bl += sh;
-            if (count && !(x & 3)) { int i0 = PRE(r), i1 = PRE(g), i2 = PRE(bl); S.hist[0][i0]++; S.hist[1][i1]++; S.hist[2][i2]++; S.hist[3][(i0 * 77 + i1 * 150 + i2 * 29) >> 8]++; }
-            r = r <= 0 ? 0 : r < 4096 ? S.lut1[r] : S.lut2[(r > 65535 ? 65535 : r) >> 4];
-            g = g <= 0 ? 0 : g < 4096 ? S.lut1[g] : S.lut2[(g > 65535 ? 65535 : g) >> 4];
-            bl = bl <= 0 ? 0 : bl < 4096 ? S.lut1[bl] : S.lut2[(bl > 65535 ? 65535 : bl) >> 4];
-            if (night) { r = (r * 77 + g * 150 + bl * 29) >> 8; g = bl = 0; }
-            if (jpg) { D[x] = (u32)r << 16 | g << 8 | bl; continue; }
-            int di = dith[(x >> draft) & 3]; u32 px;
-            if (low) {                                 /* the camera's RGBA4444 framebuffer: dither to 4 bits here */
-                r += di; g += di; bl += di; r = r > 255 ? 15 : r >> 4; g = g > 255 ? 15 : g >> 4; bl = bl > 255 ? 15 : bl >> 4;
-                if (night) g = bl = 0;
-                px = (r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | (bl << 1 | bl >> 3);
-            } else {
-            r += di >> 1; g += di >> 2; bl += di >> 1;
-            if (r > 255) r = 255;
-            if (g > 255) g = 255;
-            if (bl > 255) bl = 255;
-            px = (r >> 3) << 11 | (g >> 2) << 5 | bl >> 3; }
-            d[x] = px;
-            if (draft && x + 1 < dx1) d[x + 1] = px;
-        }
-        if (draft && y + 1 < dh) memcpy(d + dw, d, dw * 2);
-        }
-next:   if (jpg && ((y & jm) == jm || y == dh - 1)) jpeg_rows(jpg, strip, dw, (y & jm) + 1);
-    }
-    return LS_OK;
+        int mx = clampi(((sx * S.cx) << 8) / w - 128, 0, (S.cx - 1) << 8); D.cellOf[x] = mx >> 8; D.fracOf[x] = mx & 255; }
+    D.m0 = clampi((sx0 >> 2) - 1, 0, cw); D.m1 = clampi((sx1 >> 2) + 2, 0, cw);       /* and of the map */
+    D.w = w; D.h = h; D.dw = dw; D.dh = dh; D.stack = stack; D.draft = p[P_DRAFT] != 0; D.night = p[P_NIGHT]; D.low = p[P_DEPTH4]; D.step = step; D.x0 = x0; D.y0 = y0;
+    D.K = K; D.H = H; D.W = W; D.kdiv = 65536 / (K * K); D.hdiv = 65536 / (W * W); D.mode = mode; D.cw = cw; D.ch = ch; D.cn = cw * ch; D.nz = nz; D.nzk = (256 << 8) / (nz * 3); D.top = nz * 4 + 2;
+    D.white = white; D.CM = CM; D.dx0 = dx0; D.dx1 = dx1; D.sx0 = sx0; D.sx1 = sx1; draw_begin(); return LS_OK;
 }
-int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) { return dst ? draw(dst, 0, dw, dh, p, source) : LS_E_FORMAT; }
+int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
+    int rc = dst ? draw_setup(dw, dh, p, source) : LS_E_FORMAT; if (rc) return rc;
+    D.dst = dst; par(draw_job, 0, (dh + TILE - 1) / TILE); draw_end(); return LS_OK;
+}
 
+/* A JPEG in strips of one row of blocks each, which are drawn and packed side by side and then put into the file in their order */
+#define STRIPS 4
+static struct { Jpeg *j; u8 *buf; int first, rows, cap, n[STRIPS]; } P;
+static void strip_job(void *arg, int i, int who) {
+    int y = (P.first + i) * P.rows, n = D.dh - y < P.rows ? D.dh - y : P.rows; u32 *px = hand[who].strip; for (int k = 0; k < n; k++) draw_row(hand + who, y + k, 0, px + k * D.dw);
+    P.n[i] = jpeg_strip(P.j, px, D.dw, n, P.buf + i * P.cap, P.cap); }
 int ls_jpeg(const char *path, uint8_t *out, int cap, int w, int h, int quality, int half, const int *p) {
-    static u8 buf[16384]; Jpeg j; if (!S.w || !S.nframes || w < 16 || h < 16 || w > MAXW || h > 8000) return LS_E_FORMAT;
+    static u8 buf[1024]; Jpeg j; if (!S.w || !S.nframes || w < 16 || h < 16 || w > MAXW || h > 8000) return LS_E_FORMAT;
     int q[P_COUNT]; memcpy(q, p, sizeof q); q[P_NIGHT] = q[P_DEPTH4] = q[P_DRAFT] = 0; q[P_ZOOM] = w == S.w && h == S.h; q[P_PANX] = q[P_PANY] = 512;
-    strip = malloc(w * 16 * 4); if (!strip) return LS_E_MEM;
-    int fd = path ? open(path, O_WRCT, 0666) : -1; if (path && fd < 0) { free(strip); strip = 0; return LS_E_OPEN; }
-    jpeg_begin(&j, w, h, quality, half, fd, path ? buf : out, path ? (int)sizeof buf : cap);
-    int rc = draw(0, &j, w, h, q, 0), n = jpeg_end(&j); free(strip); strip = 0;
-    if (fd >= 0 && close(fd) < 0) n = -1;
-    return rc != LS_OK ? rc : n < 0 ? (path ? LS_E_SHORT : LS_E_MEM) : n;
+    int rows = half ? 16 : 8, n = w * rows; u32 *strips = malloc(CREW * n * 4); u8 *packed = malloc(STRIPS * (n * 4 + 1024)); int rc = strips && packed ? draw_setup(w, h, q, 0) : LS_E_MEM, fd = -1;
+    if (!rc && path && (fd = open(path, O_WRCT, 0666)) < 0) rc = LS_E_OPEN;
+    if (!rc) {
+        for (int k = 0; k < CREW; k++) hand[k].strip = strips + k * n;
+        jpeg_begin(&j, w, h, quality, half, fd, path ? buf : out, path ? (int)sizeof buf : cap); P.j = &j; P.buf = packed; P.rows = rows; P.cap = n * 4 + 1024;
+        int all = (h + rows - 1) / rows; for (P.first = 0; P.first < all && !j.bad; P.first += STRIPS) { int k = all - P.first < STRIPS ? all - P.first : STRIPS;
+            par(strip_job, 0, k); for (int i = 0; i < k; i++) jpeg_add(&j, P.buf + i * P.cap, P.n[i], P.first + i == all - 1); }
+        rc = jpeg_end(&j); draw_end(); if (rc < 0) rc = path ? LS_E_SHORT : LS_E_MEM;
+    }
+    free(strips); free(packed); if (fd >= 0 && close(fd) < 0 && rc > 0) rc = LS_E_SHORT;
+    return rc;
 }
 
 /* ---------------------------------------------------------------- focus */
@@ -918,7 +1024,7 @@ int ls_save_fits(const char *path, int ms, int iso) {
     card(blk, k++, "END", 0);
     rc = write_full(fd, blk, 2880); long total = 0;
     for (int c = 0; c < 3 && rc > 0; c++) for (int y = 0; y < S.h && rc > 0; y++) {
-        for (int x = 0; x < S.w; x++) { int v = clampi(stack_px(c, y * S.w + x), 0, 65535) - 32768; row[2 * x] = (v >> 8) & 255; row[2 * x + 1] = v & 255; }
+        for (int x = 0; x < S.w; x++) { int v = stack_px(c, y * S.w + x) - 32768; row[2 * x] = (v >> 8) & 255; row[2 * x + 1] = v & 255; }
         rc = write_full(fd, row, S.w * 2); total += S.w * 2; }
     memset(blk, 0, 2880); if (rc > 0 && total % 2880) rc = write_full(fd, blk, 2880 - total % 2880);
     if (close(fd) < 0) rc = -1;
@@ -948,9 +1054,8 @@ int ls_send_begin(const char *path, int bin, int x, int y, int w, int h, const u
         if (lseek(T.fd, 0, 2) < (long)(r.off + (u32)T.stride * r.h)) { ls_send_end(); return LS_E_SHORT; }
         if (x < 0 || y < 0 || w < 2 || h < 2 || x + w > r.cw || y + h > r.ch) { ls_send_end(); return LS_E_SIZE; }
         x += r.cx & ~1; y += r.cy & ~1; build_curve(&r); S.haveLast = 0;
-        if (linecap < full + 64) { free(line); line = malloc((full + 64) * 2); linecap = line ? full + 64 : 0; }
         if (iocap < 32 * T.stride) { free(iobuf); iobuf = malloc(32 * T.stride); iocap = iobuf ? 32 * T.stride : 0; }
-        if (!line || !iobuf) { ls_send_end(); return LS_E_MEM; }
+        if (get_lines(full) || !iobuf) { ls_send_end(); return LS_E_MEM; }
     } else if (!S.w || S.bin != bin || x < 0 || y < 0 || w < 2 || h < 2 || x + w > S.w || y + h > S.h) return LS_E_SIZE;
     T.x = x; T.y = y; T.w = w; T.h = h; T.haveN = 0;
     if (!(T.buf = malloc((nhead > w * 2 ? nhead : w * 2) + 2880 + 4))) { ls_send_end(); return LS_E_MEM; }
@@ -968,7 +1073,7 @@ static int send_more(void) {
     if (T.bin > 1) q = S.cur[T.plane] + y * S.w + T.x;
     else { if (T.have0 < 0 || y >= T.have0 + T.haveN) { T.have0 = y; T.haveN = T.y + T.h - y < 32 ? T.y + T.h - y : 32; int n = T.haveN * T.stride;
             if (pread_(T.fd, T.off + (u32)y * T.stride, iobuf, n) != n) return LS_E_SHORT; }
-        const u8 *src = iobuf + (y - T.have0) * T.stride; if (T.pad) { decode_craw((const u32 *)src, line, T.stride, 1 << 20, tone, tone); q = line + T.x; } else q = (const u16 *)src + T.x; }
+        const u8 *src = iobuf + (y - T.have0) * T.stride; if (T.pad) { decode_craw(hand, (const u32 *)src, T.stride, 1 << 20, tone, tone); q = hand[0].line + T.x; } else q = (const u16 *)src + T.x; }
     for (int i = 0; i < T.w; i++) { int v = q[i] ^ 0x8000; o[2 * i] = v >> 8; o[2 * i + 1] = v; }      /* less 32768, the high byte first */
     if (++T.row == T.h) { T.row = 0; T.plane++; }
     T.have += T.w * 2; return T.w * 2;

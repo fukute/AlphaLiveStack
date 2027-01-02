@@ -20,6 +20,8 @@ final class Native {
 
     /** where a report goes if the native code crashes */
     static native void crashFile(String path);
+    /** how many cores to work with, 0 for all there are: how many it is now */
+    static native int threads(int n);
     static native int init(int bin);
     static native void free();
     static native void reset();

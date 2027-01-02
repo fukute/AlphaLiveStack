@@ -8,6 +8,7 @@ import android.net.NetworkInfo;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.Settings;
 
 import com.sony.wifi.direct.DirectConfiguration;
@@ -33,6 +34,11 @@ final class Wifi {
     private DirectManager direct;
     private DirectConfiguration asked;
     private boolean wasOn, grouped, registered;
+    private int tries;
+
+    /** When the radio was last told to go off, and whether it was to stay on. It takes its time, and a network begun meanwhile fails */
+    private static long offAt = -60000;
+    private static boolean leftOn;
 
     int state = OFF;
     boolean own;
@@ -52,16 +58,26 @@ final class Wifi {
         name = password = address = problem = "";
         grouped = false;
         asked = null;
+        tries = 0;
         state = STARTING;
         try {
             if (Settings.System.getInt(context.getContentResolver(), Settings.System.AIRPLANE_MODE_ON, 0) != 0) { fail("wifi.airplane"); return; }
         } catch (Throwable t) { Card.log("wifi: airplane? " + t); }
+        begin.run();
+        if (state == STARTING) h.postDelayed(late, PATIENCE);
+    }
+
+    private final Runnable begin = new Runnable() { public void run() {
+        if (state != STARTING) return;
         try {
-            wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            WifiManager w = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            DirectManager d = (DirectManager) context.getSystemService(DirectManager.WIFI_DIRECT_SERVICE);
+            if (SystemClock.uptimeMillis() - offAt < 8000 && !down(w, d)) { h.postDelayed(this, 250); return; }
+            wifi = w;
             wasOn = wifi.isWifiEnabled();
             IntentFilter f = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
             if (own) {
-                direct = (DirectManager) context.getSystemService(DirectManager.WIFI_DIRECT_SERVICE);
+                direct = d;
                 f.addAction(DirectManager.DIRECT_STATE_CHANGED_ACTION);
                 f.addAction(DirectManager.GROUP_CREATE_SUCCESS_ACTION);
                 f.addAction(DirectManager.GROUP_CREATE_FAILURE_ACTION);
@@ -77,8 +93,16 @@ final class Wifi {
                 Card.log("wifi: direct " + direct.setDirectEnabled(true) + " state " + direct.getDirectState());
                 if (direct.getDirectState() == DirectManager.DIRECT_STATE_ENABLED) group();
             } else connected();
-        } catch (Throwable t) { Card.log("wifi: " + t); fail("wifi.failed"); return; }
-        if (state == STARTING) h.postDelayed(late, PATIENCE);
+        } catch (Throwable t) { Card.log("wifi: " + t); fail("wifi.failed"); }
+    } };
+
+    /** what was turned off is off by now */
+    private static boolean down(WifiManager w, DirectManager d) {
+        int s = w.getWifiState();
+        if (!leftOn && s != WifiManager.WIFI_STATE_DISABLED && s != WifiManager.WIFI_STATE_UNKNOWN) return false;
+        if (d == null) return true;
+        int k = d.getDirectState();
+        return k == DirectManager.DIRECT_STATE_DISABLED || k == DirectManager.DIRECT_STATE_UNKNOWN;
     }
 
     private final Runnable late = new Runnable() { public void run() {
@@ -116,7 +140,7 @@ final class Wifi {
                     if (d == null) d = asked;
                     if (d == null) { fail("wifi.failed"); return; }
                     ready(plain(d.getSsid()), plain(d.getPreSharedKey()), OWN_ADDRESS);
-                } else if (DirectManager.GROUP_CREATE_FAILURE_ACTION.equals(a)) { Card.log("wifi: group failed " + i.getIntExtra(DirectManager.EXTRA_ERROR_CODE, -1)); fail("wifi.failed"); }
+                } else if (DirectManager.GROUP_CREATE_FAILURE_ACTION.equals(a)) { Card.log("wifi: group failed " + i.getIntExtra(DirectManager.EXTRA_ERROR_CODE, -1)); again(); }
                 else Card.log("wifi: " + a.substring(a.lastIndexOf('.') + 1));
             } catch (Throwable t) { Card.log("wifi: " + t); }
         }
@@ -131,8 +155,24 @@ final class Wifi {
         asked = any ? l.get(l.size() - 1) : null;
         boolean ok = direct.startGo(any ? asked.getNetworkId() : DirectManager.PERSISTENT_GO);
         Card.log("wifi: group of " + (any ? l.size() : 0) + " known, " + ok);
-        if (!ok) fail("wifi.failed");
+        if (!ok) again();
     }
+
+    /** the camera did not want to: twice more, after a while */
+    private void again() {
+        if (state != STARTING) return;
+        if (++tries > 2) { fail("wifi.failed"); return; }
+        h.postDelayed(groupAgain, 1500);
+    }
+
+    private final Runnable groupAgain = new Runnable() { public void run() {
+        if (state != STARTING || direct == null) return;
+        grouped = false;
+        try {
+            if (direct.getDirectState() == DirectManager.DIRECT_STATE_ENABLED) group();
+            else Card.log("wifi: direct again " + direct.setDirectEnabled(true));
+        } catch (Throwable t) { Card.log("wifi: " + t); fail("wifi.failed"); }
+    } };
 
     private void connected() {
         WifiInfo i = wifi.getConnectionInfo();
@@ -170,6 +210,9 @@ final class Wifi {
 
     private void off() {
         h.removeCallbacks(late);
+        h.removeCallbacks(begin);
+        h.removeCallbacks(groupAgain);
+        if (wifi != null) { offAt = SystemClock.uptimeMillis(); leftOn = wasOn; }
         if (registered) try { context.unregisterReceiver(receiver); } catch (Throwable t) { Card.log("wifi: " + t); }
         registered = false;
         if (direct != null) {

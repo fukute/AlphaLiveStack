@@ -53,7 +53,7 @@ No Java needs changing.
 ## Processing
 
 1. The app takes a shot and waits for its ARW on the card (it does not use any way of being handed RAW data directly)
-2. cRAW to 14 bits → isolated hot pixels out → 4×4 binning to RGB 1072×712 → dark subtraction → red and blue moved onto the middle of green
+2. cRAW to 14 bits → isolated hot pixels out → 2×2, 4×4 or 8×8 pixels to one of RGB, by the picture size → dark subtraction → red and blue moved onto the middle of green
 3. Background and noise are measured in cells of 64 pixels; up to 80 stars are found, trails left out
 4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
 5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
@@ -86,15 +86,31 @@ Besides, a star takes its colour from the 3×3 pixels around, in proportion to i
 (standard deviation of Cb and Cr) went down 2.8 times in one frame and 1.7 times in 24, with the detail in brightness unchanged. `tests/colour.py` checks the
 middles and the colour around burnt-out white stars.
 
-Films (`Movie.java`): QuickTime, Photo-JPEG. Room for the index of 9000 pictures is kept at the beginning, and it is rewritten every 10 pictures. The camera's
-pictures are copied out of the ARW files as they are, without decoding.
+Films (`Movie.java`): QuickTime, Photo-JPEG. The camera's pictures are copied out of the ARW files as they are, without decoding. **The file system of the camera's card refuses to change the
+length of an open file** (`ftruncate`, Java's `setLength`) with `Device or resource busy`, and 0.12 could not save a single film for it. 0.13 only ever adds at the end: an `mdat` for each
+picture, and the index (`moov`) when the film is closed. A film without one, after a flat battery, gets it from `repair` at the next start. `tests/card.c` stands in for a card that refuses.
 
 INDI (`Indi.java`): server and driver in one, with the property names of the INDI library's CCD class. A FITS file does not fit into the memory Java has, so `ls_send_*`
 makes base64 while it reads the RAW file, and sends it in pieces of 48 KB. **`oneBLOB` must not have the attribute `enclen`**: clients built with the INDI library
 1.9.9 then take the picture for twice as long, and KStars drops it (indiserver leaves it out as well). For ASCOM, Alpaca (HTTP) on top of the same `Body` would be the
 short way.
 
-It uses about 20 MB of memory at 4×4 and 70 MB at 2×2, and goes one step coarser when there is less.
+How the stack is kept (0.13): for each pixel the means of the three colours, in sixteenths, 20 bits each in two words, and the number of frames in 16 bits. That is smaller than sums, and
+showing it needs no division. What is lost when a mean moves is rounded by chance, so thousands of frames do not drift (`toward`; less than 1 of 65535 at 4096 frames). A pixel takes
+16 bytes: about 51 MB at 2×2 and 14 MB at 4×4. With less memory the app goes one step coarser. Large pieces from `malloc` all begin at the same place of a page, and rows of ten of them
+fought for the same lines of the small cache; each has a place of its own now (`grab`).
+
+Four cores (0.13, `threads.c`): long work is cut into groups of rows, and whoever is free takes the next (`par`). One reads the card while the other three decode the piece before
+(`load_job`). Whoever does which part, the result is the same to the last bit (`tests/run.sh` compares one, three and four, on the PC and on ARM). A JPEG has a restart marker after each
+row of blocks, so the rows are packed separately and then put in order. Besides, candidates for stars are compared in whole numbers, the decoder takes the places of its pixels from
+a table, and red and blue are centred two pixels at a time. Milliseconds with one core on an emulator that runs the ARM instructions, means of frames 2 to 8 of a night sky:
+
+| | load | align and add | display |
+|---|---|---|---|
+| 4×4, 0.12 → 0.13 | 84 → 53 | 93 → 21 | 92 → 73 |
+| 2×2, 0.12 → 0.13 | 150 → 87 | 324 → 82 | 248 → 192 |
+
+On the camera 0.12 took 1.1 s to decode, 1.0 s to add and 1.2 s to display at 4×4. The times of 0.13 are not known yet; the log has them in the `frame` lines.
 
 Live stack view has these in place of steps 1 and 2; the rest is the same, without the colour matrix, as the pictures are sRGB already:
 
@@ -118,6 +134,7 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/run.sh`: simulated ARW files with a satellite, cloud, a meridian flip, hot pixels and light pollution; alignment and
   rejection are compared with the truth, decoding with LibRaw. On Linux with `qemu-user` and `gcc-arm-linux-gnueabi`, the very
   library of the APK is run too
+* `tests/parts_test.c`: the tables that stand in for divisions and the sums of two pixels at a time, against the plain way (run by `run.sh`)
 * `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
 * `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
   nebula's brightness are compared with the truth (run by `run.sh`)
@@ -126,7 +143,7 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/focus.py`: simulated stars and a page, from blurred to sharp and back: the focus numbers must be best where the picture is
   sharpest (run by `run.sh`)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
-  saving, the five modes, Wi-Fi (the page is really fetched over HTTP), INDI (over a real connection), films (looked at by `tests/film_check.py`), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
+  saving, the five modes, Wi-Fi (the page is really fetched over HTTP), INDI (over a real connection), films (`tests/film_check.py` looks at them, and at some that were cut short), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
 
 GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
 
@@ -190,6 +207,11 @@ written to `LOG.TXT`.
 
 * In 0.11, leaving the choice of pictures quickly could end the app (found by the tests on a slow Mac, not reported from a camera). Put right in 0.12
 
-Not known yet: INDI and time lapse on the camera, time and memory at 2×2, what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
+* With 0.12, 52 pictures of the sky on the card were stacked at 4×4. Per frame 2.25 s to load (1.1 s from the card, 1.1 s to decode), 1.0 s to align and add and 1.2 s to display (once in 12 s, as more frames
+  were waiting). Not one film could be saved (see Films above). INDI failed with `group failed 1008` when it was started with the Wi-Fi already on for a browser: the app connected again right after it had asked
+  for the radio to go off, which takes more than half a second. 0.13 keeps the Wi-Fi that is there, waits until it is off where it has to begin anew, and tries twice more when refused (`Wifi.java`)
+
+Not known yet: a program connected over INDI, whether the films of 0.13 are saved, time and memory at 2×2 (`frame` lines; if `waits` goes up a lot with the frames, memory is short and programs that were put
+out of it are being read again), what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

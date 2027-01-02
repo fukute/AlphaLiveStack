@@ -1,6 +1,6 @@
 #include "jpeg.h"
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
-extern int write(int, const void *, __SIZE_TYPE__);
+extern int write(int, const void *, __SIZE_TYPE__); extern void *memcpy(void *, const void *, __SIZE_TYPE__);
 
 static const u8 ZIG[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
     35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63 };
@@ -27,17 +27,21 @@ static const u8 AC_V[2][162] = { {
 static u32 dcCode[2][12], acCode[2][256];
 static void codes(const u8 *n, const u8 *v, u32 *to) { u32 code = 0; for (int l = 1; l <= 16; l++, code <<= 1) for (int i = 0; i < n[l - 1]; i++) to[*v++] = code++ << 5 | l; }
 
-static void flush(Jpeg *j) { if (j->fd < 0) { j->bad = 1; j->n = 0; return; }
-    for (int at = 0; at < j->n && !j->bad; ) { int r = write(j->fd, j->out + at, j->n - at); if (r <= 0) j->bad = 1; else at += r; }
+static void out(Jpeg *j, const u8 *b, int n) { for (int at = 0; at < n && !j->bad; ) { int r = write(j->fd, b + at, n - at); if (r <= 0) j->bad = 1; else at += r; } }
+static void flush(Jpeg *j) { if (j->fd < 0) j->bad = 1; else out(j, j->out, j->n);
     j->n = 0; }
 static inline void byte(Jpeg *j, int b) { if (j->n == j->cap) flush(j); j->out[j->n++] = (u8)b; j->total++; }
 static void word(Jpeg *j, int v) { byte(j, v >> 8); byte(j, v & 255); }
-static inline void put(Jpeg *j, u32 v, int len) { j->bits = j->bits << len | v; j->nbits += len;
-    while (j->nbits >= 8) { int b = (j->bits >> (j->nbits - 8)) & 255; byte(j, b); if (b == 255) byte(j, 0); j->nbits -= 8; } }
+
+/* One row of blocks, which begins anew: then several can be made at the same time, and the file tells them apart by its restart markers */
+typedef struct { const Jpeg *j; u8 *out; int cap, n, bad; u32 bits; int nbits, dc[3]; } Strip;
+static inline void put(Strip *s, u32 v, int len) { s->bits = s->bits << len | v; s->nbits += len;
+    while (s->nbits >= 8) { int b = (s->bits >> (s->nbits - 8)) & 255; if (s->n + 2 > s->cap) { s->bad = 1; s->n = 0; }
+        s->out[s->n++] = b; if (b == 255) s->out[s->n++] = 0; s->nbits -= 8; } }
 
 void jpeg_begin(Jpeg *j, int w, int h, int quality, int half, int fd, u8 *out, int cap) {
     u8 q[2][64]; int s = quality < 1 ? 5000 : quality < 50 ? 5000 / quality : quality > 100 ? 0 : 200 - quality * 2;
-    j->w = w; j->h = h; j->half = half; j->fd = fd; j->out = out; j->cap = cap; j->n = j->total = j->bad = j->nbits = 0; j->bits = 0; j->dc[0] = j->dc[1] = j->dc[2] = 0;
+    j->strips = 0; j->w = w; j->h = h; j->half = half; j->fd = fd; j->out = out; j->cap = cap; j->n = j->total = j->bad = 0;
     for (int t = 0; t < 2; t++) { codes(DC_N[t], DC_V, dcCode[t]); codes(AC_N[t], AC_V[t], acCode[t]);
         for (int i = 0; i < 64; i++) { int v = (QUANT[t][i] * s + 50) / 100; v = v < 1 ? 1 : v > 255 ? 255 : v; q[t][i] = v; j->rec[t][i] = (65536 + 4 * v) / (8 * v); } }      /* the transform gives 8 times the value */
     static const u8 head[20] = { 0xff, 0xd8, 0xff, 0xe0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
@@ -47,6 +51,7 @@ void jpeg_begin(Jpeg *j, int w, int h, int quality, int half, int fd, u8 *out, i
     for (int c = 0; c < 3; c++) { byte(j, c + 1); byte(j, c || !half ? 0x11 : 0x22); byte(j, c > 0); }
     for (int t = 0; t < 2; t++) { word(j, 0xffc4); word(j, 31); byte(j, t); for (int i = 0; i < 16; i++) byte(j, DC_N[t][i]); for (int i = 0; i < 12; i++) byte(j, DC_V[i]);
         word(j, 0xffc4); word(j, 181); byte(j, 16 + t); for (int i = 0; i < 16; i++) byte(j, AC_N[t][i]); for (int i = 0; i < 162; i++) byte(j, AC_V[t][i]); }
+    int m = half ? 16 : 8; word(j, 0xffdd); word(j, 4); word(j, (w + m - 1) / m);
     word(j, 0xffda); word(j, 12); byte(j, 3); for (int c = 0; c < 3; c++) { byte(j, c + 1); byte(j, c ? 0x11 : 0); } byte(j, 0); byte(j, 63); byte(j, 0);
 }
 
@@ -61,8 +66,8 @@ static inline void line8(int *d, int s, int last) {
     d[7 * s] = (a4 * 2446 + z1 + z3 + r) >> sh; d[5 * s] = (a5 * 16819 + z2 + z4 + r) >> sh; d[3 * s] = (a6 * 25172 + z2 + z3 + r) >> sh; d[s] = (a7 * 12299 + z1 + z4 + r) >> sh;
 }
 static inline int length(u32 v) { return v ? 32 - __builtin_clz(v) : 0; }
-static void block(Jpeg *j, int *d, int c) {
-    int t = c > 0; const u32 *rec = j->rec[t], *ac = acCode[t];
+static void block(Strip *j, int *d, int c) {
+    int t = c > 0; const u32 *rec = j->j->rec[t], *ac = acCode[t];
     for (int i = 0; i < 64; i += 8) line8(d + i, 1, 0);
     for (int i = 0; i < 8; i++) line8(d + i, 8, 1);
     for (int i = 0; i < 64; i++) { int v = d[i]; d[i] = v < 0 ? -(int)(((u32)-v * rec[i] + 32768) >> 16) : (int)(((u32)v * rec[i] + 32768) >> 16); }
@@ -74,8 +79,8 @@ static void block(Jpeg *j, int *d, int c) {
         n = length(v < 0 ? -v : v); u32 s = ac[run << 4 | n]; put(j, s >> 5, s & 31); put(j, v < 0 ? v + (1 << n) - 1 : v, n); run = 0; }
     if (run) put(j, ac[0] >> 5, ac[0] & 31);
 }
-void jpeg_rows(Jpeg *j, const u32 *px, int stride, int rows) {
-    int m = j->half ? 16 : 8, d[6][64];
+int jpeg_strip(const Jpeg *j, const u32 *px, int stride, int rows, u8 *out, int cap) {
+    int m = j->half ? 16 : 8, d[6][64]; Strip s = { j, out, cap, 0, 0, 0, 0, { 0, 0, 0 } };
     for (int x = 0; x < j->w; x += m) {
         int cb4[64], cr4[64]; if (j->half) for (int i = 0; i < 64; i++) cb4[i] = cr4[i] = 0;
         for (int y = 0; y < m; y++) { const u32 *p = px + (y < rows ? y : rows - 1) * stride;
@@ -84,9 +89,17 @@ void jpeg_rows(Jpeg *j, const u32 *px, int stride, int rows) {
                 if (j->half) { int k = (y >> 1) * 8 + (i >> 1); d[(y >> 3) * 2 + (i >> 3)][(y & 7) * 8 + (i & 7)] = Y; cb4[k] += cb; cr4[k] += cr; }
                 else { int k = y * 8 + i; d[0][k] = Y; d[1][k] = (cb + 32767) >> 16; d[2][k] = (cr + 32767) >> 16; } } }
         if (j->half) { for (int i = 0; i < 64; i++) { d[4][i] = (cb4[i] + 131070) >> 18; d[5][i] = (cr4[i] + 131070) >> 18; }
-            for (int i = 0; i < 4; i++) block(j, d[i], 0);
-            block(j, d[4], 1); block(j, d[5], 2);
-        } else for (int c = 0; c < 3; c++) block(j, d[c], c);
+            for (int i = 0; i < 4; i++) block(&s, d[i], 0);
+            block(&s, d[4], 1); block(&s, d[5], 2);
+        } else for (int c = 0; c < 3; c++) block(&s, d[c], c);
     }
+    if (s.nbits) put(&s, (1 << (8 - s.nbits)) - 1, 8 - s.nbits);
+    return s.bad ? -1 : s.n;
 }
-int jpeg_end(Jpeg *j) { if (j->nbits) put(j, (1 << (8 - j->nbits)) - 1, 8 - j->nbits); word(j, 0xffd9); if (j->fd >= 0) flush(j); return j->bad ? -1 : j->total; }
+void jpeg_add(Jpeg *j, const u8 *b, int n, int last) {
+    if (n < 0 || (j->fd < 0 && n > j->cap - j->n)) { j->bad = 1; return; }
+    if (j->fd >= 0) { flush(j); out(j, b, n); } else { memcpy(j->out + j->n, b, n); j->n += n; }
+    j->total += n;
+    if (!last) word(j, 0xffd0 + (j->strips++ & 7));
+}
+int jpeg_end(Jpeg *j) { word(j, 0xffd9); if (j->fd >= 0) flush(j); return j->bad ? -1 : j->total; }

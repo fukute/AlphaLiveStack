@@ -2,6 +2,7 @@
 import re,sys
 import numpy as np
 T=np.load('out/sim/truth.npy'); bad=0; last=None
+if not re.search('reload wrong tag -5, right tag 0$',open(sys.argv[1]).read(),re.M): sys.exit('the dark does not come back')
 rows=[l for l in open(sys.argv[1]) if ' load ' in l and ' stack ' in l]
 if len(rows)!=16: sys.exit('expected 16 frames, got %d'%len(rows))
 for l in rows:

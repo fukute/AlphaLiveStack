@@ -21,6 +21,7 @@ int main(int c, char **v) {
     struct JNINativeInterface_ t; memset(&t, 0, sizeof t); t.GetStringUTFChars = gs; t.ReleaseStringUTFChars = rs; t.GetArrayLength = al;
     t.GetIntArrayRegion = gi; t.SetIntArrayRegion = si; t.GetDirectBufferAddress = da; t.GetDirectBufferCapacity = dc; JNIEnv env = &t, *e = &env;
     lib = dlopen(v[1], RTLD_NOW); if (!lib) { puts(dlerror()); return 1; }
+    if (dlsym(lib, "Java_com_junkski_livestack_Native_threads")) J(threads, jint, jint)(e, 0, getenv("THREADS") ? atoi(getenv("THREADS")) : 4);
     if (!strcmp(v[2], "files")) {           /* harness lib files flags out.ppm w h "stretch black ..." a.ARW b.ARW ...: real files */
         int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }, inf[32] = { 31 }, w = atoi(v[5]), h = atoi(v[6]), H[513] = { 512 }; char *q = v[7];
         for (int i = 1; i <= 19 && *q; i++) { P[i] = strtol(q, &q, 10); while (*q == ' ') q++; }
@@ -71,7 +72,7 @@ int main(int c, char **v) {
         for (int i = 6; i < c; i++) { FILE *f = fopen(v[i], "rb"); if (!f || fread(px, 4, w * h, f) != w * h) { puts(v[i]); return 1; } fclose(f); int r = 0; double a = now(); for (int k = 0; k < atoi(v[5]); k++) r |= J(focus, jint, jobject, jint, jint, jintArray)(e, 0, (jobject)px, w, h, (jintArray)o);
             printf("focus %d stars %d size %.2f at %d,%d sharp %d | %.1f ms\n", r, o[1], o[2] / 100., o[3], o[4], o[5], (now() - a) / atoi(v[5])); }
         J(free, void)(e, 0); free(px); return 0; }
-    int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2000 * 1000 * 2);
+    int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2200 * 1500 * 2);
     if (getenv("CRASH")) { J(crashFile, void, jstring)(e, 0, (jstring)getenv("CRASH")); int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }; J(init, jint, jint)(e, 0, 4); sprintf(p, "%s/DSC00001.ARW", v[2]);
         J(load, jint, jstring, jint)(e, 0, (jstring)p, 0); J(stack, jint, jint)(e, 0, 1); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)16, 640, 480, (jintArray)P, 0); return 0; }
     printf("init %d\n", J(init, jint, jint)(e, 0, bin));

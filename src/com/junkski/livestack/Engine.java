@@ -95,10 +95,15 @@ final class Engine {
                     if (before.isAlive()) throw new IllegalStateException("two at once");
                 }
                 Native.crashFile(new File(Card.dir(), "CRASH.TXT").getPath());
+                Card.log("engine: " + Native.threads(0) + " cores");
                 bin = wantedBin = binning;
                 ready = Native.init(bin) == Native.OK;
             } catch (Throwable t) { Card.log("engine: " + t); }
             if (!ready) say(Text.get("msg.engine"));
+            try {                                              // a film the battery cut short
+                Movie m = Movie.repair(Card.movies());
+                if (m != null) say(Text.get("msg.mended", m.file.getName(), m.frames));
+            } catch (Throwable t) { Card.log("film: " + t); }
         } });
     }
 
@@ -227,7 +232,7 @@ final class Engine {
             say(Text.get(cut ? "msg.replay.same" : "msg.replay", l.size()));
             final Shot s = Shot.read(l.get(0));
             Card.log("replay: " + l.get(0).getName() + " to " + l.get(l.size() - 1).getName() + ", " + l.size() + ", " + s.text());
-            work.post(new Runnable() { public void run() { if (gen == generation && ready) loadDark(s.ms(), s.iso); } });
+            work.post(new Runnable() { public void run() { if (gen == generation && ready) { fit(s.ms(), s.iso, false); loadDark(s.ms(), s.iso); } } });
             for (File f : l) { addPending(1); process(f, FROM_FILE, 0, false, gen); }
             work.post(new Runnable() { public void run() { if (gen == generation) closeFilm(); } });
         } });
@@ -258,12 +263,7 @@ final class Engine {
         if (exposureMs == FROM_FILE) { Shot s = Shot.read(f); exposureMs = s.ms(); iso = s.iso; }
         long t0 = SystemClock.uptimeMillis();
         if (job == FILM_EACH && !dark) Native.reset();
-        while (bin < 8 && info()[Native.I_FRAMES] == 0) {                // about 70 and 20 MB for a whole α7S frame at 2x2 and 4x4
-            int kb = Diag.availableKb();
-            if (kb < 0 || kb >= (bin == 2 ? 84000 : 26000)) break;
-            Card.log("engine: only " + kb + " KB available");
-            coarser(exposureMs, iso, dark);
-        }
+        fit(exposureMs, iso, dark);
         int r = Native.E_SHORT;
         boolean talk = seen++ < 3;                                       // the first frames step by step: this is where a run dies
         if (talk) Card.log("> load " + f.getName() + Diag.memory());
@@ -294,15 +294,27 @@ final class Engine {
         int[] in = info();
         Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
                 + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " noise /" + in[Native.I_QUIET10] / 10f + " hot " + in[13]
-                + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms");
+                + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms" + (talk || in[0] % 20 == 0 ? Diag.memory() : ""));
     }
 
     private static int[] info() { int[] i = new int[Native.I_COUNT]; Native.info(i); return i; }
 
+    /** Before the first frame: about 51 and 14 MB for a whole α7S frame at 2x2 and 4x4, 18 and 5 for its dark, and some to spare. What a stack before had is still there */
+    private void fit(int exposureMs, int iso, boolean dark) {
+        while (bin < 8) {
+            int[] in = info();
+            if (in[Native.I_FRAMES] > 0 || in[Native.I_RAWW] > 2000) return;
+            int kb = Diag.availableKb(), need = bin == 2 ? 66000 : 22000;
+            if (!dark && Card.dark(Names.darkTag(exposureMs, iso, bin)).exists()) need += bin == 2 ? 18000 : 5000;
+            if (kb < 0 || kb >= need) return;
+            Card.log("engine: only " + kb + " KB available, " + need + " wanted");
+            coarser(exposureMs, iso, dark);
+        }
+    }
+
     private void coarser(int exposureMs, int iso, boolean dark) {
         useBin(bin * 2);
-        String how = bin + "x" + bin;
-        say(Text.get("msg.lowmemory", how));
+        say(Text.get("msg.lowmemory"));
         if (dark) Native.darkBegin(); else loadDark(exposureMs, iso);
     }
 
@@ -360,7 +372,7 @@ final class Engine {
 
     private volatile int perSecond = 24;
     private Movie film;                            // work thread only
-    private int lost;
+    private int lost, filmTries;                   // pictures left out; files begun in this run that came to nothing
 
     /** pictures a second, for films that begin from now on */
     void setFilm(int fps) { perSecond = fps; }
@@ -379,14 +391,15 @@ final class Engine {
     }
 
     private void film(byte[] j, int n) {
+        if (filmTries >= 3) { lost++; say(Text.get("msg.nofilm")); return; }
         try {
-            if (film == null) { film = new Movie(Card.nextMovie(), perSecond); lost = 0; Card.log("film: " + film.file.getName() + " at " + perSecond); }
-            if (film.add(j, n)) return;
+            if (film == null) { filmTries++; film = new Movie(Card.nextMovie(), perSecond); lost = 0; Card.log("film: " + film.file.getName() + " at " + perSecond); }
+            if (film.add(j, n)) { filmTries = 0; return; }
             if (Movie.size(j, n) != (film.width() << 16 | film.height())) { lost++; return; }
             closeFilm();                                       // full: on with the next one
             film = new Movie(Card.nextMovie(), perSecond);
             film.add(j, n);
-        } catch (Exception e) { Card.log("film: " + e); say(Text.get("msg.notsaved")); }
+        } catch (Exception e) { Card.log("film: " + e); closeFilm(); say(Text.get("msg.nofilm")); }
     }
 
     private void closeFilm() {
@@ -446,6 +459,7 @@ final class Engine {
         final int number = ++stack;
         work.post(new Runnable() { public void run() {
             closeFilm();
+            filmTries = 0;
             inStack = number;
             if (!ready) return;
             job = what;
@@ -459,6 +473,7 @@ final class Engine {
             Native.darkClear();
             if (live) { lastIso = iso; Card.log("engine: new stack of the live view, " + exposureMs + " ms iso " + iso); return; }
             if (exposureMs == 0) { Card.log("engine: new stack of files"); return; }
+            if (what != FILM_CAMERA && what != SENDING) fit(exposureMs, iso, false);
             Card.log("engine: new stack, " + exposureMs + " ms iso " + iso + ", dark " + loadDark(exposureMs, iso));
         } });
     }

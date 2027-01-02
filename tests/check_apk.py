@@ -29,6 +29,6 @@ for i in range(1,nsym):
     n,v,s,info,o,sh=struct.unpack_from('<IIIBBH',b,Y+16*i)
     if sh==0: und.add(st(n))
     elif st(n).startswith('Java_com_junkski_livestack_Native_'): jni+=1
-need(und<={'malloc','free','memset','memcpy','open','close','read','write','lseek'},'imports '+' '.join(sorted(und)))
+need(und<={'malloc','free','memset','memcpy','open','close','read','write','lseek','setpriority','pthread_create','pthread_mutex_lock','pthread_mutex_unlock','pthread_cond_wait','pthread_cond_broadcast'},'imports '+' '.join(sorted(und)))
 src=open('src/com/junkski/livestack/Native.java',encoding='utf-8').read().count('static native '); need(jni==src,'%d of %d native methods'%(jni,src))
 sys.exit(need.bad)

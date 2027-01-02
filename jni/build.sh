@@ -12,9 +12,9 @@ CF="--target=armv7a-none-linux-gnueabi -mcpu=cortex-a5 -mfloat-abi=soft -marm -s
  -fvisibility=hidden -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration"
 $CLANG $CF -fvisibility=default -Wno-incompatible-library-redeclaration -c libcstub.c -o "$OUT/stub/libc.o"
 "$LLD" -m armelf_linux_eabi -shared -soname libc.so -o "$OUT/stub/libc.so" "$OUT/stub/libc.o"
-for f in core jpeg jni crash softfp; do $CLANG $CF -isystem include "${JNI[@]}" -c $f.c -o "$OUT/$f.o"; done
+for f in core threads jpeg jni crash softfp; do $CLANG $CF -isystem include "${JNI[@]}" -c $f.c -o "$OUT/$f.o"; done
 # Android 2.3's linker knows only the old hash table, plain relocations and 4 KB pages
 link() { "$LLD" -m armelf_linux_eabi -shared -soname liblivestack.so -Bsymbolic --hash-style=sysv --pack-dyn-relocs=none --no-rosegment -z norelro \
-  -z max-page-size=4096 --gc-sections --no-undefined --build-id=none "$@" "$OUT/core.o" "$OUT/jpeg.o" "$OUT/jni.o" "$OUT/crash.o" "$OUT/softfp.o" "$OUT/stub/libc.so"; }
+  -z max-page-size=4096 --gc-sections --no-undefined --build-id=none "$@" "$OUT/core.o" "$OUT/threads.o" "$OUT/jpeg.o" "$OUT/jni.o" "$OUT/crash.o" "$OUT/softfp.o" "$OUT/stub/libc.so"; }
 link -s -o "$OUT/liblivestack.so"
 link -o "$OUT/liblivestack.sym.so"      # the same code with names, to read the addresses in CRASH.TXT

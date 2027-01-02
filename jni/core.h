@@ -44,6 +44,7 @@ enum { F_STARS, F_SIZE100, F_X, F_Y, F_SHARP, F_COUNT };     /* ls_focus */
 extern const char *volatile ls_phase;        /* what the engine is doing, for the crash report */
 void ls_crash_init(const char *file);
 int  ls_ms(void);                             /* a clock in milliseconds */
+int  ls_threads(int n);                      /* cores to use, 0 for all there are; how many it became */
 int  ls_init(int bin);                       /* 2, 4 or 8 pixels of the sensor both ways become one */
 void ls_free(void);
 void ls_reset(void);

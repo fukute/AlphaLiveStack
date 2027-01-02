@@ -17,8 +17,9 @@ static char *hex(char *p, unsigned long v) { for (int i = 28; i >= 0; i -= 4) *p
 
 static void on_signal(int sig, void *info, UCtx *u) {
     static char b[1400]; char *p = b; unsigned long base = (unsigned long)&__ehdr_start;
-    for (int i = 0; i < 5; i++) sc(67, SIGS[i], (long)&old[i], 0);
-    if (!busy) { busy = 1;
+    int was = 0; if (!__atomic_compare_exchange_n(&busy, &was, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {       /* another core got here first: the report is to be finished before this one ends it all */
+        long t[2] = { 0, 10000000 }; for (int i = 0; i < 300 && busy != 2; i++) sc(162, (long)t, 0, 0);
+    } else {
         p = str(p, "signal "); p = hex(p, sig); p = str(p, " phase "); p = str(p, ls_phase); p = str(p, "\r\nfault "); p = hex(p, u->fault);
         p = str(p, " code "); p = hex(p, ((unsigned long *)info)[2]); p = str(p, " lib "); p = hex(p, base);
         p = str(p, "\r\npc-lib "); p = hex(p, u->r[15] - base); p = str(p, " lr-lib "); p = hex(p, u->r[14] - base); p = str(p, " cpsr "); p = hex(p, u->cpsr);
@@ -29,6 +30,8 @@ static void on_signal(int sig, void *info, UCtx *u) {
         else for (int i = 0, n = 0; i < 400 && n < 24; i++) if (s[i] - base < 0x20000) { *p++ = ' '; p = hex(p, s[i] - base); n++; }
         p = str(p, "\r\n");
         long fd = sc(5, (long)path, 1 | 0100 | 02000, 0666); if (fd >= 0) { sc(4, fd, (long)b, p - b); sc(6, fd, 0, 0); }
+        for (int i = 0; i < 5; i++) sc(67, SIGS[i], (long)&old[i], 0);
+        busy = 2;
     }
 }   /* returning runs the failing instruction again, now with the previous handlers */
 void ls_crash_init(const char *file) {

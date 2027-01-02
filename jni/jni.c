@@ -4,6 +4,7 @@
 #define PATH(js) const char *p = (*e)->GetStringUTFChars(e, js, 0); if (!p) return LS_E_MEM; int rc
 #define DONE(js) ls_phase = "idle"; (*e)->ReleaseStringUTFChars(e, js, p); return rc
 
+JNIEXPORT jint JNICALL F(threads)(JNIEnv *e, jclass c, jint n) { return ls_threads(n); }
 JNIEXPORT jint JNICALL F(init)(JNIEnv *e, jclass c, jint bin) { return ls_init(bin); }
 JNIEXPORT void JNICALL F(crashFile)(JNIEnv *e, jclass c, jstring s) { const char *p = (*e)->GetStringUTFChars(e, s, 0); if (!p) return; ls_crash_init(p); (*e)->ReleaseStringUTFChars(e, s, p); }
 JNIEXPORT void JNICALL F(free)(JNIEnv *e, jclass c) { ls_free(); }

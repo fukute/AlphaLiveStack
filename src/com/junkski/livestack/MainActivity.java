@@ -27,16 +27,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     /** what the shutter button starts: a stack of shots, of RAWs already on the card, of the live view itself; a film of shots or RAWs; the camera for a computer */
     private static final int SHOTS = 0, STORAGE = 1, VIEW = 2, LAPSE = 3, REMOTE = 4, MODES = 5;
     /** for a film: seconds from one shot to the next, how many (0: until stopped), pictures a second */
-    private static final int[] EVERY = { 0, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300, 600 }, SHOTS_OF = { 0, 10, 30, 60, 100, 150, 200, 300, 500, 1000 }, FPS = { 5, 10, 15, 24, 30 }, BINS = { 2, 4, 8 };
+    private static final int[] EVERY = { 0, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300, 600 }, SHOTS_OF = { 0, 10, 30, 60, 100, 150, 200, 300, 500, 1000 }, FPS = { 5, 10, 15, 24, 30 }, BINS = { 8, 4, 2 };
     private static final int[] INTERVALS = { 0, 5, 10, 20, 30, 60 }, REPLAYS = { 10, 20, 50, 100, 200 };
     private static final int MAX_PENDING = 3, MIN_FREE_MB = 100;
 
     // menu rows; the first line is the main page
     static final int M_MODE = 0, M_START = 1, M_END = 2, M_SHOOT = 3, M_REPLAY = 4, M_PICTURE = 5, M_LEVELS = 6, M_SAVE = 7, M_BROWSE = 8, M_SETUP = 9, M_EXIT = 10, M_WIFI = 11, M_ANEW = 12, M_FOCUS = 13, M_FIRST = 14, M_SOURCE = 15, M_EVERY = 16, M_SHOTS = 17, M_KIND = 18, M_FPS = 19,
             M_SHUTTER = 20, M_ISO = 21, M_APERTURE = 22, M_INTERVAL = 23, M_AREA = 24, M_FORMAT = 25, M_SILENT = 26, M_WIDTH = 27, M_SLOW = 28, M_DARK = 29, M_KEEP = 30, M_WB = 31, M_KELVIN = 32,
-            M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_BIN = 50, M_HOLD = 51, M_COLOUR = 52,
+            M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_HOLD = 51, M_COLOUR = 52,
             M_NIGHT = 60, M_SCREEN = 62, M_LANGUAGE = 63, M_KEY = 64,
-            M_WEB = 80, M_NET = 81, M_GUIDE = 82;
+            M_WEB = 80, M_NET = 81, M_GUIDE = 82, M_SIZE = 90;
     /** the page that is open: the row that leads to it, or -1 for the main one */
     private int page = -1;
 
@@ -111,6 +111,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
         bin = prefs.getInt("bin", prefs.getBoolean("light", false) ? 8 : 4);
         liveBin = prefs.getInt("livebin", 1);
+        rawW = prefs.getInt("raww", rawW);
+        rawH = prefs.getInt("rawh", rawH);
+        for (int i = 0; i < cost.length; i++) cost[i] = prefs.getInt("cost" + i, 0);
         fromCard = prefs.getBoolean("filmfromcard", false);
         every = prefs.getInt("filmevery", 4) % EVERY.length;
         shotsOf = prefs.getInt("filmshots", 0) % SHOTS_OF.length;
@@ -185,7 +188,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (screen != null) { screen.close(); screen = null; }
         powerOff(true);
         for (int i = 0; i < VIEW_KEYS.length; i++) if (VIEW_KEYS[i] != null) e.putInt(VIEW_KEYS[i], view[i]);
-        e.putBoolean("clip", clip).putBoolean("ownnetwork", ownNetwork).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putBoolean("keep", keep).putInt("levelskey", levelsKey).putInt("histogram", osd.channel).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
+        for (int i = 0; i < cost.length; i++) e.putInt("cost" + i, cost[i]);
+        e.putInt("raww", rawW).putInt("rawh", rawH).putBoolean("clip", clip).putBoolean("ownnetwork", ownNetwork).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putBoolean("keep", keep).putInt("levelskey", levelsKey).putInt("histogram", osd.channel).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
                 .putInt("interval", interval).putInt("replay", replay).putInt("area", area).putString("language", Text.chosen()).putInt("bin", bin).putInt("livebin", liveBin).putBoolean("filmfromcard", fromCard).putInt("filmevery", every).putInt("filmshots", shotsOf).putInt("filmkind", kind).putInt("filmfps", fps).putBoolean("rawonly", rawOnly).commit();
         if (cut) Diag.interrupted(when);
         Card.logNow(Diag.CLOSED);
@@ -658,6 +662,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         rejects = result == Native.R_STARS || result == Native.R_MATCH ? rejects + 1 : 0;
         if (rejects == 5) message(Text.get("msg.nomatch"));
         if (in[Native.I_FRAMES] > 0) everStacked = true;
+        if (result == Native.OK && drawn() && mode != VIEW && in[Native.I_W] > 0) {
+            rawW = in[Native.I_RAWW];
+            rawH = in[Native.I_RAWH];
+            int k = place(Math.round(rawW / (float) in[Native.I_W]));
+            cost[k] = cost[k] == 0 ? ms : (3 * cost[k] + ms) / 4;
+        }
         if (result == Native.E_MEM || (result == Native.E_SIZE && mode == VIEW)) { stopShooting(); message(Text.get("msg.nomemory")); }
         refresh();
     }
@@ -821,7 +831,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             a.row(M_BG, "background", view[Native.P_BG] == 0 ? onOff(false) : Text.get("menu.background." + view[Native.P_BG]));
             a.row(M_NR, "noise", "" + view[Native.P_NR]);
             a.row(M_COLOUR, "colour", view[Native.P_COLOUR] == 0 ? onOff(false) : Text.get("menu.colour." + view[Native.P_COLOUR]));
-            a.row(M_BIN, "bin", mode == VIEW ? liveBin == 1 ? Text.get("menu.bin.none") : "2x2" : Text.get("menu.bin." + bin));
             a.row(M_CLIP, "clip", onOff(clip));
             a.row(M_ALIGN, "align", Text.get(align == Engine.ALIGN_AUTO ? "auto" : align == Engine.ALIGN_STARS ? "menu.align.stars" : "menu.align.none"));
             if (mode != VIEW && bin > 2) a.row(M_FAST, "read", Text.get(fast ? "menu.read.fast" : "menu.read.best"));
@@ -853,6 +862,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 a.row(M_KIND, "kind", Text.get("menu.kind." + kind));
                 a.row(M_FPS, "fps", Text.get("menu.fps.n", FPS[fps]));
             }
+            if (drawn()) a.row(M_SIZE, "size", mode == VIEW ? Text.get("menu.size.live." + liveBin) : Text.get("menu.size." + bin, size(bin)));
             if (!files()) a.row(M_SHOOT, "shoot", open);
             if (mode != REMOTE && (mode != LAPSE || kind != Engine.FILM_CAMERA)) {
                 a.row(M_PICTURE, "picture", open);
@@ -934,6 +944,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int menuId() { Osd.Row[] m = menuRows(); return m[Math.min(osd.menuAt, m.length - 1)].id; }
     private void menuMove(int d) { int n = menuRows().length; osd.menuAt = (osd.menuAt + d + n) % n; refresh(); }
 
+    /** what becomes of the RAW files there were last, and how many milliseconds one of them took at each size */
+    private int rawW = 4288, rawH = 2848;
+    private final int[] cost = new int[BINS.length];
+    private String size(int b) { return rawW / (2 * b) * 2 + "x" + rawH / b; }
+    private static int place(int b) { return b == 8 ? 0 : b == 4 ? 1 : 2; }
+
     private static int step(int v, int d, int lo, int hi) { return Math.max(lo, Math.min(hi, v + d)); }
 
     private void menuChange(int d) {
@@ -989,14 +1005,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case M_SLOW: slow = !slow; tune(); refresh(); return;
             case M_SCREEN: if (screen != null) screen.next(d); refresh(); return;
             case M_FAST: fast = !fast; engine.setOptions(fast, clip, align); refresh(); return;
-            case M_BIN:
+            case M_SIZE:
                 if (state != LIVE) { message(Text.get("msg.finishstack")); return; }
                 if (mode == VIEW) { liveBin = 3 - liveBin; engine.setLiveBinning(liveBin); }
                 else {
-                    int k = bin == 2 ? 0 : bin == 4 ? 1 : 2, now = step(k, d, 0, 2);
-                    if (now == k) return;
-                    bin = BINS[now];
-                    engine.setBinning(bin);
+                    int k = place(bin), now = step(k, d, 0, 2);
+                    if (now != k) { bin = BINS[now]; engine.setBinning(bin); }
+                    message(Text.get("msg.size." + bin) + (cost[now] > 0 ? "  " + Text.get("msg.size.time", Math.max(1, Math.round(cost[now] / 100f)) / 10f) : ""));
                 }
                 refresh();
                 return;
@@ -1054,7 +1069,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         engine.setWeb(true);
         guide = true;
-        wifi.start(ownNetwork);
+        if (wifi.state != Wifi.READY && wifi.state != Wifi.STARTING || wifi.own != ownNetwork) wifi.start(ownNetwork);      // a browser may have it already
         refresh();
     }
 

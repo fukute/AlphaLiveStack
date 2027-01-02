@@ -103,10 +103,12 @@ final class Diag {
         } }.start();
     }
 
+    static String meminfo = "/proc/meminfo";                  // the tests have one of their own
+
     /** what Linux could still give out, in KB: free memory and the file cache. -1 when unknown */
     static int availableKb() {
         int free = -1, files = 0, cached = 0;
-        for (String l : text("/proc/meminfo", 40).split("\n")) {
+        for (String l : text(meminfo, 40).split("\n")) {
             String[] f = l.trim().split("\\s+");
             if (f.length < 2) continue;
             try {
@@ -118,7 +120,10 @@ final class Diag {
         return free < 0 ? -1 : free + (files > 0 ? files : cached / 2);
     }
 
-    static String memory() { return " available " + availableKb() + " KB, own " + text("/proc/self/statm", 1).trim(); }
+    static String memory() { return " available " + availableKb() + " KB, own " + text("/proc/self/statm", 1).trim() + faults(); }
+
+    /** how often anything had to wait for a page of memory from the disk since the camera was turned on: a jump says that memory is short */
+    private static String faults() { String v = text("/proc/vmstat", 120); int i = v.indexOf("pgmajfault "), j = v.indexOf("\r", i); return i < 0 ? "" : ", waits " + v.substring(i + 11, j < 0 ? v.length() : j).trim(); }
 
     private static String text(String file, int max) { StringBuilder b = new StringBuilder(); lines(b, file, max); return b.toString(); }
 
