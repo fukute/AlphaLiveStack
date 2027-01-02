@@ -33,6 +33,7 @@ case $($CCH -fsanitize=thread -x c -shared -fPIC -o out/tsan.test - <<< 'int x;'
   setarch "$(uname -m)" -R out/harness.tsan "$PWD/out/tsan.so" mix out/sim out/sim/live 1 > out/log.txt 2>&1 || die "$(head -n 40 out/log.txt)"; echo "no two of them at the same data";; esac
 echo "== colour of small things"; [ -f out/sim/colour.ARW ] || "$PY" tests/colour.py make out/sim/colour.ARW
 for b in 4 2; do BIN=$b JPEG=out/colour.jpg out/harness.host "$PWD/out/host.so" files 2 out/colour.ppm 0 0 "6 5 4 100 100 2 0 1 512 512 0 0 0 0 50 100 0 1 2" out/sim/colour.ARW > out/log.txt; "$PY" tests/colour.py check out/files.fit out/colour.ppm; "$PY" tests/colour.py check out/files.fit out/colour.jpg; done
+echo "== a bright sky"; [ -f out/sim/tone.ARW ] || "$PY" tests/tone.py make out/sim/tone.ARW; "$PY" tests/tone.py check out/harness.host "$PWD/out/host.so" out/sim/tone.ARW
 echo "== a shot for a computer"; "$PY" tests/send_check.py out/sim/DSC00001.ARW out/harness.host "$PWD/out/host.so"
 echo "== decoder against LibRaw"; rm -f out/bin.dat; out/harness.host "$PWD/out/host.so" out/sim 0 0 4 >/dev/null; "$PY" tests/libraw_check.py; "$PY" tests/check.py
 command -v qemu-arm >/dev/null && command -v arm-linux-gnueabi-gcc >/dev/null || { echo "(no qemu-arm: the camera's library was not run)"; exit 0; }

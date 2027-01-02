@@ -28,14 +28,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private static final int SHOTS = 0, STORAGE = 1, VIEW = 2, LAPSE = 3, REMOTE = 4, MODES = 5;
     /** for a film: seconds from one shot to the next, how many (0: until stopped), pictures a second */
     private static final int[] EVERY = { 0, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300, 600 }, SHOTS_OF = { 0, 10, 30, 60, 100, 150, 200, 300, 500, 1000 }, FPS = { 5, 10, 15, 24, 30 }, BINS = { 8, 4, 2 };
-    private static final int[] INTERVALS = { 0, 5, 10, 20, 30, 60 }, REPLAYS = { 10, 20, 50, 100, 200 };
+    private static final int[] PAUSES = { -1, 0, 5, 10, 20, 30, 60 }, REPLAYS = { 10, 20, 50, 100, 200 };
     private static final int MAX_PENDING = 3, MIN_FREE_MB = 100;
 
     // menu rows; the first line is the main page
     static final int M_MODE = 0, M_START = 1, M_END = 2, M_SHOOT = 3, M_REPLAY = 4, M_PICTURE = 5, M_LEVELS = 6, M_SAVE = 7, M_BROWSE = 8, M_SETUP = 9, M_EXIT = 10, M_WIFI = 11, M_ANEW = 12, M_FOCUS = 13, M_FIRST = 14, M_SOURCE = 15, M_EVERY = 16, M_SHOTS = 17, M_KIND = 18, M_FPS = 19,
             M_SHUTTER = 20, M_ISO = 21, M_APERTURE = 22, M_INTERVAL = 23, M_AREA = 24, M_FORMAT = 25, M_SILENT = 26, M_WIDTH = 27, M_SLOW = 28, M_DARK = 29, M_KEEP = 30, M_WB = 31, M_KELVIN = 32,
-            M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_HOLD = 51, M_COLOUR = 52,
-            M_NIGHT = 60, M_SCREEN = 62, M_LANGUAGE = 63, M_KEY = 64,
+            M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_HOLD = 51, M_DEFAULTS = 53, M_COLOUR = 52,
+            M_NIGHT = 60, M_SCREEN = 62, M_LANGUAGE = 63, M_KEY = 64, M_LIT = 65,
             M_WEB = 80, M_NET = 81, M_GUIDE = 82, M_SIZE = 90, M_VERSION = 69;
     /** the page that is open: the row that leads to it, or -1 for the main one */
     private int page = -1;
@@ -55,7 +55,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int state = LIVE, before, mode = SHOTS;      // before: the state to go back to from the saved pictures
     private boolean surface, menuOpen, resumed;
 
-    private final int[] view = { 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 1, 0, 0, 50, 100, 0, 1, 2 };      // Native.P_*
+    private static final int[] DEFAULTS = { 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 1, 0, 0, 50, 100, 0, 1, 2 };
+    private final int[] view = DEFAULTS.clone();      // Native.P_*
     private static final String[] VIEW_KEYS = { "stretch", "black", "sat", "red", "blue", "bg", "nr", null, null, null, "night", null, "gain", "low", "mid", "high", null, "hold", "colour" };
     private int align;                                       // Engine.ALIGN_*
     private boolean clip, fast, silent, rawOnly, wide, slow;
@@ -65,7 +66,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private boolean through;                                 // the live view itself, while it is being stacked
     private boolean keep = true;                             // a stack goes on after a look at the live view or a stop; otherwise a new one begins
     private Focus focus;                                     // the focus meter, while it is open
-    private int interval, replay, area;
+    private int replay, area;
 
     // shooting loop
     private boolean shooting, exposing, everStacked, between;      // between: a shot is over, the next has not begun
@@ -104,7 +105,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         mode = prefs.getInt("mode", SHOTS) % MODES;
         fast = prefs.getBoolean("fast", false);
         silent = prefs.getBoolean("silent", true);
-        interval = prefs.getInt("interval", 0) % INTERVALS.length;
+        pause = prefs.getInt("pause", 0) % PAUSES.length;
+        lit = prefs.getBoolean("lit", false);
+        if (prefs.getInt("tone", 1) < 2) {                     // the sliders were set for another way to stretch the picture
+            view[Native.P_GAIN] = view[Native.P_LOW] = 0;
+            view[Native.P_MID] = 50;
+            view[Native.P_HIGH] = 100;
+        }
         replay = prefs.getInt("replay", 0) % REPLAYS.length;
         area = prefs.getInt("area", 0) % 3;
         Text.choose(prefs.getString("language", Text.AUTO));
@@ -120,6 +127,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         kind = prefs.getInt("filmkind", Engine.FILM_CAMERA);
         fps = prefs.getInt("filmfps", 3) % FPS.length;
         rawOnly = prefs.getBoolean("rawonly", false);
+        if (shot && lit) {
+            lit = false;
+            prefs.edit().putBoolean("lit", false).commit();
+            Card.log("the camera restarted while shooting: its screen is left alone now");
+        }
         if (shot && (silent || rawOnly)) {                     // the camera restarted during a shot: the plainest way of shooting next
             silent = rawOnly = false;
             prefs.edit().putBoolean("silent", false).putBoolean("rawonly", false).commit();
@@ -130,6 +142,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         engine.setLiveBinning(liveBin);
         engine.setOptions(fast, clip, align);
         engine.render(view);
+        if (!version().equals(prefs.getString("measured", ""))) { engine.measure(); prefs.edit().putString("measured", version()).commit(); }
         pictures = new Pictures(this);
         raws = new Raws(this);
         wifi = new Wifi(this, this);
@@ -190,7 +203,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         for (int i = 0; i < VIEW_KEYS.length; i++) if (VIEW_KEYS[i] != null) e.putInt(VIEW_KEYS[i], view[i]);
         for (int i = 0; i < cost.length; i++) e.putInt("cost" + i, cost[i]);
         e.putInt("raww", rawW).putInt("rawh", rawH).putBoolean("clip", clip).putBoolean("ownnetwork", ownNetwork).putInt("alignment", align).putBoolean("wide", wide).putBoolean("slow", slow).putBoolean("keep", keep).putInt("levelskey", levelsKey).putInt("histogram", osd.channel).putInt("mode", mode).putBoolean("fast", fast).putBoolean("silent", silent)
-                .putInt("interval", interval).putInt("replay", replay).putInt("area", area).putString("language", Text.chosen()).putInt("bin", bin).putInt("livebin", liveBin).putBoolean("filmfromcard", fromCard).putInt("filmevery", every).putInt("filmshots", shotsOf).putInt("filmkind", kind).putInt("filmfps", fps).putBoolean("rawonly", rawOnly).commit();
+                .putInt("pause", pause).putBoolean("lit", lit).putInt("tone", 2).putInt("replay", replay).putInt("area", area).putString("language", Text.chosen()).putInt("bin", bin).putInt("livebin", liveBin).putBoolean("filmfromcard", fromCard).putInt("filmevery", every).putInt("filmshots", shotsOf).putInt("filmkind", kind).putInt("filmfps", fps).putBoolean("rawonly", rawOnly).commit();
         if (cut) Diag.interrupted(when);
         Card.logNow(Diag.CLOSED);
     }
@@ -396,6 +409,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         engine.setFilm(FPS[fps]);
         engine.begin(shots ? cam.exposureMs() : 0, shots ? cam.iso() : 0, mode == VIEW, mode == LAPSE ? kind : mode == REMOTE ? Engine.SENDING : Engine.STACKING);
         taken = 0;
+        earliest = 0;
+        unseen = true;
         begun = settings();
         info = new int[Native.I_COUNT];
         lastResult = rejects = 0;
@@ -490,6 +505,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (cam.busy()) { h.postDelayed(next, 50); return; }   // with the last shot before a stop
         if (tune || preview || stepsLeft()) { settleNow(); h.postDelayed(next, 300); return; }      // the white balance, for one, needs no new stack
         if (resting()) { h.postDelayed(next, 200); return; }
+        if (looking()) { h.postDelayed(next, 100); return; }
         if (engine.liveOpen()) { h.postDelayed(next, 200); return; }
         if (engine.pending() >= MAX_PENDING) { h.postDelayed(next, 300); return; }    // the card or the engine is behind
         long free = Card.freeMb();
@@ -500,14 +516,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (!cam.shoot()) { failed(); return; }
         exposing = true;
         shotAt = SystemClock.uptimeMillis();
+        if (lit && cam.exposureMs() >= 1000) { h.postDelayed(light, 400); h.postDelayed(light, 1500); }
         h.postDelayed(watchdog, cam.exposureMs() + 12000);
         refresh();
     }
 
-    /** With short exposures shots follow each other without a pause, and the screen with the sliders goes dark for each. So no
-     * shots while it is open. Long ones go on: the time is worth more, and there is enough between them. */
-    private static final int SHORT_MS = 4000;
-    private boolean resting() { return state == STACK && mode == SHOTS && shooting && !exposing && (levels || menuOpen) && cam != null && cam.exposureMs() < SHORT_MS; }
+    private final Runnable light = new Runnable() { public void run() { if (exposing && screen != null) screen.light(); } };
+
+    /** The camera turns its screen off for each exposure. So no shots while there is something open to work with */
+    private boolean resting() { return state == STACK && mode == SHOTS && shooting && !exposing && (levels || menuOpen); }
+
+    /** and between long exposures there is time to look at the stack: 4 s, and as long again after each key */
+    private static final int LOOK_MS = 4000;
+    private int pause;                                         // in PAUSES, -1 for this
+    private boolean lit, unseen, told;                         // unseen: the first picture of this stack is still to come onto the screen
+    private boolean looks() { return mode == SHOTS && PAUSES[pause] < 0 && cam != null && cam.exposureMs() >= 1000; }
+    private long pauseMs() { return PAUSES[pause] >= 0 ? PAUSES[pause] * 1000L : looks() ? LOOK_MS : 0; }
+    private boolean looking() {
+        if (state != STACK || mode != SHOTS || taken == 0) return false;
+        long t = SystemClock.uptimeMillis();
+        return t < earliest || looks() && unseen && engine.pending() > 0 && t < shotAt + cam.exposureMs() + 20000;
+    }
+
+    /** a key was pressed, or the first picture is there */
+    private void lookOn() { if (state == STACK && shooting && !exposing && looks() && taken > 0) earliest = Math.max(earliest, SystemClock.uptimeMillis() + LOOK_MS); }
 
     private final Runnable watchdog = new Runnable() { public void run() {
         if (!exposing) return;
@@ -543,7 +575,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         engine.expect(cam == null ? 0 : cam.exposureMs(), cam == null ? 0 : cam.iso(), state == DARK);
         if (state == DARK && ++darkShots >= Engine.DARK_SHOTS) shooting = false;
         long wait = 100;
-        if (state == STACK && mode == SHOTS && interval > 0) wait = Math.max(wait, INTERVALS[interval] * 1000L);
+        if (state == STACK && mode == SHOTS) { wait = Math.max(wait, pauseMs()); taken++; }
         if (state == STACK && mode == LAPSE) {
             wait = Math.max(wait, shotAt + EVERY[every] * 1000L - SystemClock.uptimeMillis());      // from shot to shot, whatever the exposure
             if (++taken == SHOTS_OF[shotsOf]) { shooting = false; engine.endFilm(); }
@@ -674,7 +706,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     public void onPicture() { if (state == BROWSE) refresh(); }
 
-    public void onImage() { osd.invalidate(); }
+    public void onImage() {
+        if (unseen && info[Native.I_FRAMES] > 0) {
+            unseen = false;
+            lookOn();
+            if (looks() && shooting && !told) { told = true; message(Text.get("msg.dark")); }
+        }
+        osd.invalidate();
+    }
 
     public void onDark(int done, int total, boolean ok) {
         if (state != DARK) return;
@@ -766,7 +805,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             osd.hint = Text.get(busy() ? "stack.hint.busy" : "stack.hint.done");
         } else {
             int n = info[Native.I_FRAMES];
-            osd.top = Text.get(through && !shooting ? "zoom.live" : shooting ? mode == VIEW ? "stack.stacking" : resting() ? "stack.resting" : "stack.shooting" : engine.pending() > 0 ? "stack.processing" : "stack.stopped") + " " + Text.get("stack.frames", n) + "  " + (stackedMs > 0 ? Names.time(stackedMs / 1000) + "  " : "") + (mode == STORAGE ? "" : exp)
+            osd.top = Text.get(through && !shooting ? "zoom.live" : shooting ? mode == VIEW ? "stack.stacking" : resting() ? "stack.resting" : "stack.shooting" : engine.pending() > 0 ? "stack.processing" : "stack.stopped") + " " + Text.get("stack.frames", n) + "  " + ahead() + (stackedMs > 0 ? Names.time(stackedMs / 1000) + "  " : "") + (mode == STORAGE ? "" : exp)
                     + (info[Native.I_DARK] != 0 ? "  D" : "") + (info[Native.I_REJECTED] > 0 ? "  " + Text.get("stack.rejected", info[Native.I_REJECTED]) : "") + "  " + battery;
             osd.centre = n == 0 ? (lastResult > 0 ? "" : Text.get(mode == VIEW ? "stack.first" : "stack.waiting")) : "";
             if (lastResult == Native.R_STARS) { osd.bottom = Text.get("stack.fewstars", info[Native.I_STARS]); osd.quality = 2; }
@@ -796,6 +835,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         osd.invalidate();
     }
 
+    /** how long the screen will still be on */
+    private String ahead() {
+        if (mode != SHOTS || !shooting || exposing || resting() || taken == 0) return "";
+        long s = (earliest - SystemClock.uptimeMillis() + 999) / 1000;
+        return s < 1 ? "" : Text.get("lapse.next", s) + "  ";
+    }
+
     private static String onOff(boolean b) { return Text.get(b ? "on" : "off"); }
 
     /** only what matters to the mode is in the menu */
@@ -815,7 +861,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 a.row(M_WIDTH, "width", wide ? Text.get("menu.width.1024") : "640");
                 if (cam != null && cam.hasSlowLive()) a.row(M_SLOW, "slow", onOff(slow));
             } else {
-                if (mode == SHOTS) a.row(M_INTERVAL, "interval", interval == 0 ? Text.get("menu.interval.0") : Text.get("menu.interval.s", INTERVALS[interval]));
+                if (mode == SHOTS) a.row(M_INTERVAL, "interval", PAUSES[pause] < 0 ? Text.get("menu.interval.auto") : PAUSES[pause] == 0 ? Text.get("menu.interval.0") : Text.get("menu.interval.s", PAUSES[pause]));
                 a.row(M_AREA, "area", Text.get("menu.area." + (cam != null && !cam.hasAreas() ? "none" : "" + area)));
                 a.row(M_FORMAT, "format", rawOnly ? Text.get("menu.format.raw") : "RAW+JPEG");
                 a.row(M_SILENT, "silent", cam != null && !cam.canBeSilent() ? Text.get("menu.silent.none") : onOff(silent));
@@ -833,6 +879,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             a.row(M_COLOUR, "colour", view[Native.P_COLOUR] == 0 ? onOff(false) : Text.get("menu.colour." + view[Native.P_COLOUR]));
             a.row(M_CLIP, "clip", onOff(clip));
             a.row(M_ALIGN, "align", Text.get(align == Engine.ALIGN_AUTO ? "auto" : align == Engine.ALIGN_STARS ? "menu.align.stars" : "menu.align.none"));
+            a.row(M_DEFAULTS, "defaults", run);
             if (mode != VIEW && bin > 2) a.row(M_FAST, "read", Text.get(fast ? "menu.read.fast" : "menu.read.best"));
         } else if (page == M_WIFI) {
             a.row(M_WEB, "web", Text.get(web != null ? "menu.stop" : "menu.start"));
@@ -842,6 +889,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             a.row(M_NIGHT, "night", onOff(view[Native.P_NIGHT] != 0));
             a.row(M_SCREEN, "screen", screen == null ? "" : screen.name());
             a.row(M_KEY, "levelskey", learning ? "?" : keyName(levelsKey));
+            a.row(M_LIT, "lit", Text.get(lit ? "menu.lit.on" : "menu.lit.off"));
             l.add(new Osd.Row(M_LANGUAGE, "言語 / Language", Text.chosenName()));
             l.add(new Osd.Row(M_VERSION, "AlphaLiveStack", version()));
         } else {
@@ -915,7 +963,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         menuOpen = false;
         levels = true;
         Card.log("levels open");
-        if (mode == SHOTS && shooting && cam != null && cam.exposureMs() < SHORT_MS) message(Text.get("msg.resting"));
+        if (mode == SHOTS && shooting) message(Text.get("msg.resting"));
         if (through) lookThrough(false);
         refresh();
     }
@@ -1032,7 +1080,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 return;
             case M_SILENT: silent = !silent; tune(); refresh(); return;
             case M_KEY: learning = true; message(Text.get("key.press")); refresh(); return;
-            case M_INTERVAL: interval = step(interval, d, 0, INTERVALS.length - 1); refresh(); return;
+            case M_INTERVAL: pause = step(pause, d, 0, PAUSES.length - 1); refresh(); return;
+            case M_LIT: lit = !lit; refresh(); return;
+            case M_DEFAULTS: return;
             case M_NIGHT: view[Native.P_NIGHT] ^= 1; break;
             case M_LANGUAGE: Text.choose(Text.after(d)); osd.centre = ""; refresh(); return;
             case M_REPLAY: if (firstRaw != null) rawCount = step(rawCount, d, 1, rawMost); else replay = step(replay, d, 0, REPLAYS.length - 1); refresh(); return;
@@ -1055,6 +1105,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case M_GUIDE: closeMenu(); guide = true; refresh(); return;
             case M_LEVELS: openLevels(); return;
             case M_DARK: closeMenu(); startDark(); break;
+            case M_DEFAULTS:
+                for (int k : new int[] { Native.P_STRETCH, Native.P_BLACK, Native.P_SAT, Native.P_RGAIN, Native.P_BGAIN, Native.P_BG, Native.P_NR, Native.P_GAIN, Native.P_LOW, Native.P_MID, Native.P_HIGH, Native.P_HOLD, Native.P_COLOUR }) view[k] = DEFAULTS[k];
+                message(Text.get("msg.defaults"));
+                display();
+                return;
             case M_SAVE: closeMenu(); engine.save(false); break;
             case M_BROWSE: closeMenu(); openPictures(); return;
             case M_REPLAY: if (state == LIVE) { closeMenu(); startOrStop(); } return;
@@ -1265,6 +1320,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private boolean key(int scan, int repeat) {
+        lookOn();
         switch (scan) {
             case ScalarInput.ISV_KEY_UP: arrow(0, -1); return true;
             case ScalarInput.ISV_KEY_DOWN: arrow(0, 1); return true;

@@ -37,6 +37,7 @@ enum { P_STRETCH, P_BLACK, P_SAT, P_RGAIN, P_BGAIN, P_BG, P_NR, P_ZOOM,
 enum { I_FRAMES, I_REJECTED, I_STARS, I_MATCHED, I_FWHM10, I_DX10, I_DY10,
        I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_TREAD, I_TDECODE, I_RAWW, I_RAWH, I_LOOSE,
        I_QUIET10,                 /* how many times less noise than in the first frame, measured, x 10; 0: not known */
+       I_TBG, I_TSTARS, I_TMATCH, I_TADD, I_TMESH, I_TMAP, I_TDRAW,      /* ms: the parts of ls_stack; those of ls_render */
        I_COUNT };
 
 enum { F_STARS, F_SIZE100, F_X, F_Y, F_SHARP, F_COUNT };     /* ls_focus */
@@ -59,6 +60,7 @@ void ls_dark_clear(void);
 int  ls_dark_save(const char *path, int tag);
 int  ls_dark_load(const char *path, int tag);
 void ls_info(int *out);
+int  ls_bench(int *out);
 int  ls_render(uint16_t *dst565, int dw, int dh, const int *p, int source); /* source 0 stack, 1 current frame */
 /* the stack as a JPEG, as large as it is or reduced: into a file, or into memory when path is 0. half: colour at half the resolution. Bytes, or an error */
 int  ls_jpeg(const char *path, uint8_t *out, int cap, int w, int h, int quality, int half, const int *p);

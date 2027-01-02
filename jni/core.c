@@ -39,7 +39,8 @@ static struct {
     u16 mesh[3][MAXCY][MAXCX]; int cx, cy;
     int tRead, tDecode; int black4; int wbR, wbB;                                     /* Q8, relative to G */
     int inv[MAXFRAMES + 2];                           /* 2^32 / n */
-    u8 lut1[4096]; u8 lut2[4096]; u8 pre1[4096]; u8 pre2[4096];      /* to the screen; to the histogram */
+    u16 lut1[4096], lut2[4096]; u8 pre1[4096], pre2[4096]; u16 level[1024], along[1024]; int levels;      /* to the stretched value, 0..4080; to the histogram; the sliders */
+    int spread, tBg, tStars, tMatch, tAdd, tMesh, tMap, tDraw;
     int sigma1, quiet10;                              /* noise of the first frame, as sigma[1]; see noise_step */
     int hist[LS_HISTS][LS_BINS]; int drawn;                  /* the stack has not changed since it was drawn */
 } S;
@@ -548,23 +549,28 @@ static inline u32 mix(u32 *p, u16 *n, int v0, int v1, int v2, u32 r) {
     int by = S.inv[N]; r = dice(r); *n = N;
     pack(p, toward(m0, v0, by, r), toward(m1, v1, by, r), toward(m2, v2, by, r)); return r;
 }
+#define WIDTH 1072                                    /* two rows of three colours and one of the stack fit into the small cache at this width, and the second row is there for the next */
 static void add_job(void *arg, int i, int who) {
     int w = S.w, h = S.h, a = A.a, b = A.b, end = (i + 1) * TILE < h ? (i + 1) * TILE : h;
-    for (int y = i * TILE; y < end; y++) {
-        u32 *p = S.px + 2 * y * w, r = dice((u32)(y + A.seed) * 2654435761u); u16 *n = S.cnt + y * w;
+    for (int left = 0; left < w; left += WIDTH) { int right = left + WIDTH < w ? left + WIDTH : w; for (int y = i * TILE; y < end; y++) {
+        u32 *p = S.px + 2 * (y * w + left), r = dice((u32)(y + left * 7 + A.seed) * 2654435761u); u16 *n = S.cnt + y * w;
         if (A.plain) { const u16 *q0 = S.cur[0] + y * w, *q1 = S.cur[1] + y * w, *q2 = S.cur[2] + y * w;
-            if (A.first) for (int X = 0; X < w; X++, p += 2) { pack(p, q0[X] << 4, q1[X] << 4, q2[X] << 4); n[X] = 1; }
-            else for (int X = 0; X < w; X++, p += 2) r = mix(p, n + X, lift(q0[X], A.off[0]), lift(q1[X], A.off[1]), lift(q2[X], A.off[2]), r);
+            if (A.first) for (int X = left; X < right; X++, p += 2) { if (!(X & 15)) { __builtin_prefetch(q0 + X + 48); __builtin_prefetch(q1 + X + 48); __builtin_prefetch(q2 + X + 48); }
+                pack(p, q0[X] << 4, q1[X] << 4, q2[X] << 4); n[X] = 1; }
+            else for (int X = left; X < right; X++, p += 2) { if (!(X & 3)) __builtin_prefetch(p + 24);
+                r = mix(p, n + X, lift(q0[X], A.off[0]), lift(q1[X], A.off[1]), lift(q2[X], A.off[2]), r); }
             continue; }
-        int sx = -b * y + A.tx, sy = a * y + A.ty;
-        for (int X = 0; X < w; X++, p += 2, sx += a, sy += b) {
+        int sx = a * left - b * y + A.tx, sy = b * left + a * y + A.ty;
+        for (int X = left; X < right; X++, p += 2, sx += a, sy += b) {
+            if (!(X & 3)) __builtin_prefetch(p + 24);
             int ix = sx >> 16, iy = sy >> 16;
             if ((unsigned)ix >= (unsigned)(w - 1) || (unsigned)iy >= (unsigned)(h - 1)) continue;
             u32 fx = (sx >> 8) & 255, fy = (sy >> 8) & 255; int k = iy * w + ix;
+            if (!(X & 15)) { __builtin_prefetch(S.cur[0] + k + w + 48); __builtin_prefetch(S.cur[1] + k + w + 48); __builtin_prefetch(S.cur[2] + k + w + 48); }
             u32 w11 = fx * fy, w10 = (fx << 8) - w11, w01 = (fy << 8) - w11, w00 = 65536 - w11 - w10 - w01;
             r = mix(p, n + X, blend(S.cur[0] + k, w, w00, w10, w01, w11, A.off[0]), blend(S.cur[1] + k, w, w00, w10, w01, w11, A.off[1]), blend(S.cur[2] + k, w, w00, w10, w01, w11, A.off[2]), r);
         }
-    }
+    } }
 }
 /* the green that add_job brings to this place, where it does */
 static int brought(int X, int y) {
@@ -609,14 +615,14 @@ int ls_stack(int flags) {
     if (S.nframes >= MAXFRAMES) {                          /* full: what is there counts half from now on, so it can go on for ever */
         int n = S.w * S.h; for (int i = 0; i < n; i++) if (S.cnt[i] > 1) S.cnt[i] >>= 1;
         S.nframes = MAXFRAMES / 2; noise_halve(); }
-    ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); ls_phase = "stars"; find_stars(); ls_phase = "match";
+    int t0 = ls_ms(), t1; ls_phase = "background"; measure_bg(0, S.bg, S.sigma, 4); t1 = ls_ms(); S.tBg = t1 - t0; ls_phase = "stars"; find_stars(); t0 = ls_ms(); S.tStars = t0 - t1; S.tMatch = S.tAdd = 0; ls_phase = "match";
     if (!S.nframes) S.loose = (flags & LS_AUTOALIGN) && S.nstar < 10;
     int align = !(flags & LS_NOALIGN) && !S.loose; if (align && S.nstar < 5) { S.nrej++; return LS_R_STARS; }
     if (S.nframes == 0) {
         for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; S.haveLast = 1; S.matched = S.nstar;
         for (int c = 0; c < 3; c++) S.refbg[c] = S.bg[c];
-        ls_phase = "add"; A.first = A.plain = 1; add(); S.nframes = 1; S.total = S.lastN; S.sigma1 = S.sigma[1]; noise_step(); return LS_OK;
+        ls_phase = "add"; A.first = A.plain = 1; add(); S.tAdd = ls_ms() - t0; S.nframes = 1; S.total = S.lastN; S.sigma1 = S.sigma[1]; noise_step(); return LS_OK;
     }
     if (align && S.nref < 5) { for (int i = 0; i < S.nstar; i++) S.ref[i] = S.star[i];      /* begun without stars: line up from here on */
         S.nref = S.nstar; S.last.a = 1; S.last.b = S.last.tx = S.last.ty = 0; }
@@ -625,14 +631,14 @@ int ls_stack(int flags) {
     else if (S.haveLast) { m = refine(&x, 6.f, 0); if (m >= need) { refine(&x, 2.5f, 0); m = refine(&x, 1.5f, &fr); } }
     if (m < need) { m = blind_match(&x);
         if (m >= 4) { refine(&x, 3.f, 0); refine(&x, 2.f, 0); m = refine(&x, 1.5f, &fr); } }
-    S.matched = m;
+    S.matched = m; t1 = ls_ms(); S.tMatch = t1 - t0;
     if (m < need) { S.nrej++; return LS_R_MATCH; }
     S.last = x; S.haveLast = 1;
     if (fr < .35f) { S.nrej++; return LS_R_CLOUD; }
 
     A.a = (int)(x.a * 65536.f); A.b = (int)(x.b * 65536.f); A.tx = (int)(x.tx * 65536.f); A.ty = (int)(x.ty * 65536.f); A.first = 0; A.plain = !align; A.clip = (flags & LS_CLIP) && S.nframes >= 3;
     for (int c = 0; c < 3; c++) { A.off[c] = S.refbg[c] - S.bg[c]; A.lim[c] = (S.sigma[c] * 4) >> 4; }
-    ls_phase = "add"; add(); S.nframes++; S.total += S.lastN; noise_step(); return LS_OK;
+    ls_phase = "add"; add(); S.tAdd = ls_ms() - t1; S.nframes++; S.total += S.lastN; noise_step(); return LS_OK;
 }
 
 /* ---------------------------------------------------------------- dark */
@@ -677,6 +683,7 @@ void ls_info(int *o) {
         o[I_DX10] = (int)((S.last.a * cx - S.last.b * cy + S.last.tx - cx) * 10 * S.scale); o[I_DY10] = (int)((S.last.b * cx + S.last.a * cy + S.last.ty - cy) * 10 * S.scale);
         o[I_ROTMDEG] = rot_mdeg(S.last.a, S.last.b); }
     o[I_BG] = S.bg[1] - PED; o[I_SIGMA10] = S.sigma[1] * 10 / 16; o[I_W] = S.w; o[I_H] = S.h; o[I_DARK] = S.darkOn; o[I_HOT] = S.hot; o[I_TREAD] = S.tRead; o[I_TDECODE] = S.tDecode; o[I_RAWW] = S.rw; o[I_RAWH] = S.rh; o[I_LOOSE] = S.loose; o[I_QUIET10] = S.quiet10;
+    o[I_TBG] = S.tBg; o[I_TSTARS] = S.tStars; o[I_TMATCH] = S.tMatch; o[I_TADD] = S.tAdd; o[I_TMESH] = S.tMesh; o[I_TMAP] = S.tMap; o[I_TDRAW] = S.tDraw;
 }
 void ls_test_transform(int *o) { o[0] = (int)(S.last.a * 65536); o[1] = (int)(S.last.b * 65536); o[2] = (int)(S.last.tx * 65536); o[3] = (int)(S.last.ty * 65536); }
 
@@ -687,21 +694,29 @@ static const int CAMERA[3][3] = {
 }, SRGB[3][3] = { { 1024, 0, 0 }, { 0, 1024, 0 }, { 0, 0, 1024 } };        /* live view is sRGB already */
 static float mtf(float m, float x) { if (x <= 0) return 0; if (x >= 1) return 1; return (m - 1) * x / ((2 * m - 1) * x - m); }
 
-static struct { float m, range, gain, lo, hi, mid; } U;
+#define TOP 4080                                      /* 255 and four bits below */
+static struct { float m, range, gain; } U;
 static void lut_job(void *arg, int i, int who) {
     int t = i >> 3; for (int k = (i & 7) * 512, n = k + 512; k < n; k++) {
-        float y = mtf(U.m, (t ? k * 16 : k) * U.gain / U.range); (t ? S.pre2 : S.pre1)[k] = (u8)(y * (LS_BINS - .01f));
-        (t ? S.lut2 : S.lut1)[k] = (u8)(mtf(U.mid, (y - U.lo) / (U.hi - U.lo)) * 255.f + .5f); } }
-static int build_lut(int sigma16, int white, const int *p) {
+        float y = mtf(U.m, (t ? k * 16 : k) * U.gain / U.range); (t ? S.pre2 : S.pre1)[k] = (u8)(y * (LS_BINS - .01f)); (t ? S.lut2 : S.lut1)[k] = (u16)(y * TOP + .5f); } }
+/* spread: how far the sky itself goes up and down from one part of the picture to another, as light pollution over a landscape does. A stretch
+ * for the noise alone would show that as all black beside all white. floor: the signal of no light at all lies so far below the background */
+static int build_lut(int sigma16, int spread, int floor, int white, const int *p) {
     /* input: signal above background (G units), shifted by sh */
     static const float target[11] = { 0, .06f, .08f, .10f, .125f, .15f, .18f, .22f, .26f, .31f, .37f };
-    float sg = sigma16 / 16.f; if (sg < 1.5f) sg = 1.5f;
-    int stretch = p[P_STRETCH]; float sh = sg * (4.5f - .4f * clampi(p[P_BLACK], 0, 10)), range = white + sh, xb = sh / range, m = .5f;
+    float noise = sigma16 / 16.f; if (noise < 1.5f) noise = 1.5f;
+    float sg = spread > noise ? fsqrt_(noise * noise + (float)spread * spread) : noise;
+    int stretch = p[P_STRETCH]; float down = 4.5f - .4f * clampi(p[P_BLACK], 0, 10), sh = sg * down, least = floor + noise * down; if (sh > least) sh = least;
+    float range = white + sh, xb = sh / range, m = .5f;
     if (stretch > 0) { m = mtf(target[clampi(stretch, 1, 10)], xb); }     /* mtf(m, xb) == target */
     static const float third[3] = { 1, 1.259921f, 1.587401f };
     int g = clampi(p[P_GAIN], -12, 18) + 12; U.m = m; U.range = range; U.gain = third[g % 3] * (1 << g / 3) / 16;
-    U.lo = clampi(p[P_LOW], 0, 98) / 100.f; U.hi = clampi(p[P_HIGH], clampi(p[P_LOW], 0, 98) + 1, 100) / 100.f; U.mid = clampi(p[P_MID], 1, 99) / 100.f;
-    par(lut_job, 0, 16); return (int)sh;
+    par(lut_job, 0, 16);
+    /* The sliders move the brightness, and the colour goes along in proportion. Each colour for itself, a raised black would take the weaker
+     * colours away and leave glaring ones */
+    int lo = clampi(p[P_LOW], 0, 98), hi = clampi(p[P_HIGH], lo + 1, 100), mid = clampi(p[P_MID], 1, 99); S.levels = lo > 0 || hi < 100 || mid != 50;
+    if (S.levels) for (int k = 0; k < 1024; k++) { float x = (k * 4 + 2) / (float)TOP, y = mtf(mid / 100.f, (x * 100 - lo) / (hi - lo)), a = y / x; S.level[k] = (u16)(y * TOP + .5f); S.along[k] = (u16)((a > 8 ? 8 : a) * 1024); }
+    return (int)sh;
 }
 /* Light-pollution gradient: a quadratic surface through the cell medians, fitted with the
  * bright side rejected so that a nebula does not get subtracted. Replaces S.mesh by the model. */
@@ -725,7 +740,7 @@ static void fit_job(void *sigma, int c, int who) {
             float v = k[0] + k[1] * x + k[2] * y + k[3] * x * x + k[4] * x * y + k[5] * y * y, d = S.mesh[c][j][i] - PED - v;
             if (pass == 0) { if (use[j][i]) { ss += d * d; ns++; } }
             else { float s = fsqrt_(ss / (ns ? ns : 1)); if (s < tol * .2f) s = tol * .2f; use[j][i] = d < 1.2f * s && d > -3.f * s;
-                if (it == 5) S.mesh[c][j][i] = clampi((int)(v + PED + .5f), 1, 65535); } }
+                if (it == 5) S.mesh[c][j][i] = clampi((int)(v + PED + .5f), PED - 64, 65535); } }
     }
 }
 
@@ -796,7 +811,7 @@ static int bg_row(int sy, u32 rc[3][MAXCX + 1]) {
 /* one row, into d for the screen or into px, 0xRRGGBB, for a JPEG */
 static void draw_row(Hand *F, int y, u16 *d, u32 *px) {
     static const u8 bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-    int w = D.w, h = D.h, dw = D.dw, dx0 = D.dx0, dx1 = D.dx1, sx0 = D.sx0, sx1 = D.sx1, draft = D.draft, K = D.K, H = D.H, W = D.W, kdiv = D.kdiv, hdiv = D.hdiv, useChr = D.useChr, nz = D.nz, nzk = D.nzk, top = D.top, sh = D.sh, sat = D.sat;
+    int w = D.w, h = D.h, dw = D.dw, dx0 = D.dx0, dx1 = D.dx1, sx0 = D.sx0, sx1 = D.sx1, draft = D.draft, K = D.K, H = D.H, W = D.W, kdiv = D.kdiv, hdiv = D.hdiv, useChr = D.useChr, nz = D.nz, nzk = D.nzk, top = D.top, sh = D.sh, sat = D.sat, levels = S.levels;
     const int (*CM)[3] = D.CM, *gain = D.gain, *ky = D.ky; const u32 (*rc)[MAXCX + 1] = (const u32 (*)[MAXCX + 1])F->rc;
     int syq = D.y0 + y * D.step, sy = syq >> 12;
     if (px) memset(px, 0, dw * 4);
@@ -855,6 +870,14 @@ static void draw_row(Hand *F, int y, u16 *d, u32 *px) {
         r = r <= 0 ? 0 : r < 4096 ? S.lut1[r] : S.lut2[(r > 65535 ? 65535 : r) >> 4];
         g = g <= 0 ? 0 : g < 4096 ? S.lut1[g] : S.lut2[(g > 65535 ? 65535 : g) >> 4];
         bl = bl <= 0 ? 0 : bl < 4096 ? S.lut1[bl] : S.lut2[(bl > 65535 ? 65535 : bl) >> 4];
+        if (levels) { int L = (r * 77 + g * 150 + bl * 29) >> 8, to = S.level[L >> 2], a = S.along[L >> 2], most;
+            r = to + ((r - L) * a >> 10); g = to + ((g - L) * a >> 10); bl = to + ((bl - L) * a >> 10);
+            most = r > g ? r : g; if (bl > most) most = bl;
+            if (most > TOP) { int q = ratio(TOP - to, most - to); r = to + ((r - to) * q >> 6); g = to + ((g - to) * q >> 6); bl = to + ((bl - to) * q >> 6); }      /* paler, not another colour */
+            if (r < 0) r = 0;
+            if (g < 0) g = 0;
+            if (bl < 0) bl = 0; }
+        r = (r + 8) >> 4; g = (g + 8) >> 4; bl = (bl + 8) >> 4;
         if (night) { r = (r * 77 + g * 150 + bl * 29) >> 8; g = bl = 0; }
         if (px) { px[x] = (u32)r << 16 | g << 8 | bl; continue; }
         int di = dith[(x >> draft) & 3]; u32 to;
@@ -882,10 +905,14 @@ static void draw_end(void) { for (int k = 0; k < CREW; k++) for (int c = 0; c < 
 static void draw_job(void *arg, int i, int who) { int end = (i + 1) * TILE < D.dh ? (i + 1) * TILE : D.dh;
     for (int y = i * TILE; y < end; y += 1 + D.draft) draw_row(hand + who, y, D.dst + y * D.dw, 0); }
 
+/* how far the medians of the cells, in green, are from the background that is taken from them: 0.74 times the median distance, half of a sigma */
+static int spread_of(u16 was[MAXCY][MAXCX], int mode, int bg) {
+    static u16 d[MAXCX * MAXCY]; int n = 0; for (int j = 0; j < S.cy; j++) for (int i = 0; i < S.cx; i++) { int v = was[j][i] - (mode == 2 ? S.mesh[1][j][i] : bg); d[n++] = v < 0 ? -v : v; }
+    return n < 24 ? 0 : kth(d, n, n / 2) * 47 >> 6; }
 static int draw_setup(int dw, int dh, const int *p, int source) {
     int w = S.w, h = S.h, stack = source == 0; if (!w || dw > MAXW || (stack && !S.nframes)) return LS_E_FORMAT;
     const int (*CM)[3] = S.live ? SRGB : CAMERA; int *bg = D.bg, *gain = D.gain;
-    ls_phase = "render"; static int sg[3], fitted; static u16 cells[3][MAXCY][MAXCX];
+    ls_phase = "render"; static int sg[3], fitted; static u16 cells[3][MAXCY][MAXCX], was[MAXCY][MAXCX]; int t0 = ls_ms(), t1;
     int same = stack && S.drawn && fitted == (p[P_BG] == 2);
     if (!same) measure_bg(stack, bg, sg, 5); else memcpy(S.mesh, cells, sizeof cells);
     gain[0] = S.wbR * clampi(p[P_RGAIN], 20, 300) / 100; gain[1] = 256; gain[2] = S.wbB * clampi(p[P_BGAIN], 20, 300) / 100;
@@ -895,7 +922,10 @@ static int draw_setup(int dw, int dh, const int *p, int source) {
     for (int c = 0; c < 3; c++) D.burnt[c] = clampi(bg[c] + (int)(((u32)white << 8) / (gain[c] > 0 ? gain[c] : 1)), 0, 65535);      /* and before pixels are averaged */
     /* A stretch that follows the noise shows ever fainter light and always the same grain; one that stays shows the grain go */
     int ref = sg[1], hold = stack ? p[P_HOLD] : 0; if (hold && S.sigma1 > ref) ref = hold > 1 ? S.sigma1 : (int)fsqrt_((float)ref * S.sigma1);
-    D.sh = build_lut(ref, white, p); D.sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
+    if (!same) { memcpy(was, S.mesh[1], sizeof was); if (p[P_BG] == 2) par(fit_job, sg, 3);
+        memcpy(cells, S.mesh, sizeof cells); fitted = p[P_BG] == 2; }
+    S.tMesh = ls_ms() - t0;
+    D.sh = build_lut(ref, spread_of(was, p[P_BG], bg[1]), p[P_BG] ? bg[1] - PED : 0, white, p); D.sat = clampi(p[P_SAT], 0, 10) * 64;            /* Q8, 4 = natural */
     int step, x0, y0, K, zoom = p[P_ZOOM];
     if (zoom == 0) { int s1 = (w << 12) / dw, s2 = (h << 12) / dh; step = s1 > s2 ? s1 : s2; x0 = ((w << 12) - dw * step) / 2; y0 = ((h << 12) - dh * step) / 2; }
     else { step = zoom == 1 ? 4096 : zoom == 2 ? 2048 : 1024; x0 = p[P_PANX] * (w << 2) - dw * step / 2; y0 = p[P_PANY] * (h << 2) - dh * step / 2;
@@ -907,9 +937,8 @@ static int draw_setup(int dw, int dh, const int *p, int source) {
     int level = clampi(p[P_COLOUR], 0, 3), H = level < 2 ? 0 : level - 1; if (K + 2 * H > RING) H = (RING - K) / 2;
     if (K + 2 * H > w || K + 2 * H > h) H = 0;
     int W = K + 2 * H, mode = p[P_BG], cw = w / 4, ch = h / 4, nz = (sg[1] >> 4) * 2 + 4; if (level == 3) nz += nz >> 1;
-    D.useChr = level == 0 ? 0 : S.drawn && stack && chr && chrStrong == (level == 3) ? 1 : build_chroma(stack, (sg[1] >> 4) * 3 + 6, level == 3);
-    if (!same) { if (mode == 2) par(fit_job, sg, 3);
-        memcpy(cells, S.mesh, sizeof cells); fitted = mode == 2; }
+    t1 = ls_ms(); D.useChr = level == 0 ? 0 : S.drawn && stack && chr && chrStrong == (level == 3) ? 1 : build_chroma(stack, (sg[1] >> 4) * 3 + 6, level == 3);
+    S.tMap = ls_ms() - t1;
     if (level == 0 && !same) chrStrong = -1;           /* the map is of another stack */
     S.drawn = stack;
     /* camera RGB to brightness in one step: luminance weights x colour matrix x gains, Q10 */
@@ -930,7 +959,7 @@ static int draw_setup(int dw, int dh, const int *p, int source) {
 }
 int ls_render(uint16_t *dst, int dw, int dh, const int *p, int source) {
     int rc = dst ? draw_setup(dw, dh, p, source) : LS_E_FORMAT; if (rc) return rc;
-    D.dst = dst; par(draw_job, 0, (dh + TILE - 1) / TILE); draw_end(); return LS_OK;
+    int t = ls_ms(); D.dst = dst; par(draw_job, 0, (dh + TILE - 1) / TILE); draw_end(); S.tDraw = ls_ms() - t; return LS_OK;
 }
 
 /* A JPEG in strips of one row of blocks each, which are drawn and packed side by side and then put into the file in their order */
@@ -1092,4 +1121,23 @@ int ls_send_next(u8 *out, int cap) {
         for (; k; k--, p += 3, n += 4) { u32 v = p[0] << 16 | p[1] << 8 | p[2]; out[n] = A[v >> 18]; out[n + 1] = A[(v >> 12) & 63]; out[n + 2] = A[(v >> 6) & 63]; out[n + 3] = A[v & 63]; }
     }
     return n;
+}
+
+/* ---------------------------------------------------------------- how fast this processor and its memory are, for the log */
+#define BIG (4 << 20)
+static struct { u32 *p; int what; u32 to; } M;
+static void mem_job(void *arg, int i, int who) {
+    u32 *p = M.p + i * (BIG / 16), n = BIG / 16, s = 0;
+    if (M.what == 0) for (u32 k = 0; k < n; k += 8) s += p[k] + p[k + 1] + p[k + 2] + p[k + 3] + p[k + 4] + p[k + 5] + p[k + 6] + p[k + 7];
+    else if (M.what == 1) for (u32 k = 0; k < n; k += 8) { __builtin_prefetch(p + k + 32); s += p[k] + p[k + 1] + p[k + 2] + p[k + 3] + p[k + 4] + p[k + 5] + p[k + 6] + p[k + 7]; }
+    else if (M.what == 2) for (u32 k = 0; k < n; k += 8) p[k] = p[k + 1] = p[k + 2] = p[k + 3] = p[k + 4] = p[k + 5] = p[k + 6] = p[k + 7] = k;
+    else for (u32 k = 0; k < 3000000; k++) s = s * 1664525u + k;
+    __atomic_fetch_add(&M.to, s, __ATOMIC_RELAXED); }
+/* ms for: reading 4 MB; the same asked for ahead; writing 4 MB; reading with all cores; 12 million multiplications; the same with all cores */
+int ls_bench(int *o) {
+    M.p = malloc(BIG); if (!M.p) return LS_E_MEM;
+    memset(M.p, 1, BIG); static const int what[6] = { 0, 1, 2, 0, 3, 3 }, all[6] = { 0, 0, 0, 1, 0, 1 };
+    for (int k = 0; k < 6; k++) { int t = ls_ms(); M.what = what[k]; if (all[k]) par(mem_job, 0, 4); else for (int i = 0; i < 4; i++) mem_job(0, i, 0);
+        o[k] = ls_ms() - t; }
+    free(M.p); return LS_OK;
 }

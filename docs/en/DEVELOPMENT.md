@@ -59,7 +59,10 @@ No Java needs changing.
 5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
 6. Display: a quadratic surface is fitted to the background and subtracted (the bright side is rejected, so nebulae stay) → white
    balance → colour matrix → automatic stretch → levels. The stretch goes by the noise of now, by that of the first frame, or by what is
-   between them (`P_HOLD`). Stretch, gain and levels are one table. While the stack stays the same,
+   between them (`P_HOLD`). How hard it stretches depends on the noise and on how much the background differs over the picture
+   (the medians of the cells of 64 pixels, `spread_of`). By the noise alone it got harder with every frame, and a sky with city light or
+   vignetting fell apart into white and black (until 0.13; `tests/tone.py`). Levels work on the brightness; red, green and blue get the same
+   factor, and what would overflow gets paler but keeps its hue. Stretch and gain are one table, levels another. While the stack stays the same,
    background and colour are reused, and while a slider moves only every second pixel is drawn each way
 
 How much noise has gone (`noise_step`): at 4096 places the difference of two pixels, two apart, is added up in two halves, one frame to
@@ -211,7 +214,15 @@ written to `LOG.TXT`.
   were waiting). Not one film could be saved (see Films above). INDI failed with `group failed 1008` when it was started with the Wi-Fi already on for a browser: the app connected again right after it had asked
   for the radio to go off, which takes more than half a second. 0.13 keeps the Wi-Fi that is there, waits until it is off where it has to begin anew, and tries twice more when refused (`Wifi.java`)
 
-Not known yet: a program connected over INDI, whether the films of 0.13 are saved, time and memory at 2×2 (`frame` lines; if `waits` goes up a lot with the frames, memory is short and programs that were put
-out of it are being read again), what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
+* With 0.13 a film (8 shots, 1920×1080) was saved and INDI got ready to be connected to. At 2×2 (2144×1424) up to 16 frames were stacked. Per frame 1.5 to 2.0 s to load, 2.4 to 2.8 s to align and add,
+  2.6 to 2.8 s to display. Free memory went from 86 MB to about 35 MB, and `waits` hardly went up
+* Until 0.13 there was next to nothing to see with long exposures: the camera turns its screen off while it exposes, and the next shot came about 1 s after the last one. 0.14 leaves about 4 s after each shot
+  (`looks`, `looking`) and takes none while the sliders or the menu are open, whatever the exposure (`resting`). No way is known to keep the screen on during an exposure. Setup → Screen in a shot
+  (`Screen.light`) tries `DisplayManager.setOSDOutput` and `controlGraphicsOutputAll`
+* For the first shot of a row, and only for that, the camera says 0.2 to 0.3 s after the order that the shutter has closed (`onShutter 0`). Until 0.13 that was taken for the end of the exposure, and with 10 s the
+  next shot was ordered before it. 0.14 ignores what comes before 3/4 of the exposure time (`Cam.listen`). It may also be why the app was closed after 1.1 s (above)
+
+Not known yet: a program connected over INDI, where the time goes at 2×2 (`frame` lines; once for each version the speed of memory and arithmetic goes into a `speed` line), whether Screen in a shot does anything
+(`screen: light` lines), what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

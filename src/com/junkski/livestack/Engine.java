@@ -294,8 +294,16 @@ final class Engine {
         int[] in = info();
         Card.log("frame " + f.getName() + " = " + r + " n " + in[0] + " rej " + in[1] + " stars " + in[2] + " match " + in[3] + " fwhm/10 " + in[4]
                 + " d " + in[5] + "," + in[6] + " rot " + in[7] + " bg " + in[8] + " sg/10 " + in[9] + " noise /" + in[Native.I_QUIET10] / 10f + " hot " + in[13]
-                + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " render " + (SystemClock.uptimeMillis() - t2) + " ms" + (talk || in[0] % 20 == 0 ? Diag.memory() : ""));
+                + " raw " + in[Native.I_RAWW] + "x" + in[Native.I_RAWH] + " | load " + (t1 - t0) + " (read " + in[Native.I_TREAD] + " decode " + in[Native.I_TDECODE] + ") stack " + (t2 - t1) + " (bg " + in[Native.I_TBG] + " stars " + in[Native.I_TSTARS] + " match " + in[Native.I_TMATCH]
+                + " add " + in[Native.I_TADD] + ") render " + (SystemClock.uptimeMillis() - t2) + (skip ? "" : " (mesh " + in[Native.I_TMESH] + " map " + in[Native.I_TMAP] + " draw " + in[Native.I_TDRAW] + ")") + " ms" + (talk || in[0] % 20 == 0 ? Diag.memory() : ""));
     }
+
+    /** how fast the camera's processor and memory are: once for each version, for the log */
+    void measure() { work.post(new Runnable() { public void run() {
+        int[] t = new int[6];
+        if (!ready || Native.bench(t) != Native.OK) return;
+        Card.log("speed: 4 MB read " + t[0] + " ms, asked for ahead " + t[1] + ", written " + t[2] + ", read by all cores " + t[3] + "; 12 million sums " + t[4] + ", by all cores " + t[5]);
+    } }); }
 
     private static int[] info() { int[] i = new int[Native.I_COUNT]; Native.info(i); return i; }
 

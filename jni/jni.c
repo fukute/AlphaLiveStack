@@ -28,6 +28,7 @@ JNIEXPORT jint JNICALL F(liveAdd)(JNIEnv *e, jclass c, jobject buf, jint w, jint
     if (!d || w < 64 || h < 64 || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 4) return LS_E_MEM;
     int r = ls_live_add(d, w, h); ls_phase = "idle"; return r; }
 JNIEXPORT jint JNICALL F(liveEnd)(JNIEnv *e, jclass c) { return ls_live_end(); }
+JNIEXPORT jint JNICALL F(bench)(JNIEnv *e, jclass c, jintArray a) { int v[6] = { 0 }, r = ls_bench(v); if ((*e)->GetArrayLength(e, a) >= 6) (*e)->SetIntArrayRegion(e, a, 0, 6, v); return r; }
 JNIEXPORT void JNICALL F(histogram)(JNIEnv *e, jclass c, jintArray a) { static jint v[LS_HISTS * LS_BINS]; ls_histogram((int *)v);
     if ((*e)->GetArrayLength(e, a) >= LS_HISTS * LS_BINS) (*e)->SetIntArrayRegion(e, a, 0, LS_HISTS * LS_BINS, v); }
 JNIEXPORT jint JNICALL F(focus)(JNIEnv *e, jclass c, jobject buf, jint w, jint h, jintArray a) { void *d = (*e)->GetDirectBufferAddress(e, buf); jint v[F_COUNT];

@@ -157,6 +157,16 @@ final class Cam {
     /** for Live */
     CameraEx ex() { return ex; }
 
+    private volatile boolean early;              // the word of the shutter that came too early, and no other yet
+
+    private void shut(int status) {
+        early = false;
+        endShot();                               // at once and in the callback itself, as the apps known to work do
+        exposedAt = SystemClock.uptimeMillis();
+        busyUntil = exposedAt + (status == 0 ? WRITES : 800);
+        events.onShutter(status);
+    }
+
     boolean hasAreas() { return oldArea != null; }
 
     boolean canBeSilent() { return haveSilent; }
@@ -165,10 +175,13 @@ final class Cam {
         try {
             ex.setShutterListener(new CameraEx.ShutterListener() {
                 public void onShutter(int status, CameraEx c) {
-                    endShot();                       // at once and in the callback itself, as the apps known to work do
-                    exposedAt = SystemClock.uptimeMillis();
-                    busyUntil = exposedAt + (status == 0 ? WRITES : 800);
-                    events.onShutter(status);
+                    long since = SystemClock.uptimeMillis() - startedAt;
+                    if (status == 0 && exposureMs() >= 1000 && since < exposureMs() * 3L / 4) {      // the first of a row tells so 0.2 s after the order, and again when it is exposed
+                        Card.log("camera: shutter after " + since + " ms, still exposing");
+                        early = true;
+                        return;
+                    }
+                    shut(status);
                 }
             });
         } catch (Throwable t) { Card.log("camera: shutter listener: " + t); }
@@ -192,7 +205,11 @@ final class Cam {
         } catch (Throwable t) { Card.log("camera: aperture listener: " + t); }
         try {
             ex.setStoreImageCompleteListener(new CameraEx.StoreImageCompleteListener() {
-                public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { if (exposedAt >= startedAt) busyUntil = SystemClock.uptimeMillis() + 50; events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName); }
+                public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { 
+                    if (early && SystemClock.uptimeMillis() >= startedAt + exposureMs()) { Card.log("camera: stored without a word from the shutter"); shut(0); }
+                    if (exposedAt >= startedAt) busyUntil = SystemClock.uptimeMillis() + 50;
+                    events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName);
+                }
             });
         } catch (Throwable t) { Card.log("camera: store listener: " + t); }
     }
@@ -226,6 +243,7 @@ final class Cam {
     boolean shoot() {
         if (ex == null) return false;
         long before = busyUntil;
+        early = false;
         startedAt = SystemClock.uptimeMillis();
         busyUntil = startedAt + exposureMs() + 12000;
         // CameraEx's own call is the one other camera apps use. It refuses without a running preview; the plain

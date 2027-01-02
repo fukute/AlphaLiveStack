@@ -68,6 +68,17 @@ final class Screen {
         return l;
     }
 
+    private int lights;
+
+    /** Tries to keep the screen on while the camera exposes, when it turns it off by itself. Whether any of this does it is not known */
+    void light() {
+        if (m == null) return;
+        String id = active(), what = "";
+        try { m.setOSDOutput(id == null ? DisplayManager.DEVICE_ID_PANEL : id, DisplayManager.OSD_OUTPUT_ON); what = "osd "; } catch (Throwable t) { what = "osd: " + t + " "; }
+        try { m.controlGraphicsOutputAll(true); what += "graphics"; } catch (Throwable t) { what += "graphics: " + t; }
+        if (lights++ < 4) Card.logNow("screen: light " + id + ", " + what);
+    }
+
     void next(int d) {
         if (m == null) return;
         try {

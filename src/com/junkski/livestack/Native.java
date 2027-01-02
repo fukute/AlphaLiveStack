@@ -14,7 +14,8 @@ final class Native {
             P_PANX = 8, P_PANY = 9, P_NIGHT = 10, P_DEPTH4 = 11, P_GAIN = 12, P_LOW = 13, P_MID = 14, P_HIGH = 15, P_DRAFT = 16, P_HOLD = 17, P_COLOUR = 18, P_COUNT = 19, BINS = 128, HISTS = 4;
     // indexes into info()'s result
     static final int I_FRAMES = 0, I_REJECTED = 1, I_STARS = 2, I_MATCHED = 3, I_FWHM10 = 4, I_DX10 = 5, I_DY10 = 6,
-            I_ROT = 7, I_BG = 8, I_SIGMA10 = 9, I_W = 10, I_H = 11, I_DARK = 12, I_HOT = 13, I_TREAD = 14, I_TDECODE = 15, I_RAWW = 16, I_RAWH = 17, I_LOOSE = 18, I_QUIET10 = 19, I_COUNT = 20;
+            I_ROT = 7, I_BG = 8, I_SIGMA10 = 9, I_W = 10, I_H = 11, I_DARK = 12, I_HOT = 13, I_TREAD = 14, I_TDECODE = 15, I_RAWW = 16, I_RAWH = 17, I_LOOSE = 18, I_QUIET10 = 19,
+            I_TBG = 20, I_TSTARS = 21, I_TMATCH = 22, I_TADD = 23, I_TMESH = 24, I_TMAP = 25, I_TDRAW = 26, I_COUNT = 27;
     // indexes into focus()'s result
     static final int F_STARS = 0, F_SIZE100 = 1, F_X = 2, F_Y = 3, F_SHARP = 4, F_COUNT = 5;
 
@@ -22,6 +23,8 @@ final class Native {
     static native void crashFile(String path);
     /** how many cores to work with, 0 for all there are: how many it is now */
     static native int threads(int n);
+    /** how fast the processor and its memory are: six times in ms, see ls_bench() */
+    static native int bench(int[] to);
     static native int init(int bin);
     static native void free();
     static native void reset();

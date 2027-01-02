@@ -135,6 +135,23 @@ White balance is one of the camera's kinds or a colour temperature (2500–9900 
 when the app closes, and the app's choice returns with the app. In Live stack it does not touch the stack of RAW data, which goes on;
 the colours change with the next shot. In Live stack view the pictures themselves change colour, so the stack begins anew.
 
+### The screen during and between exposures
+
+The camera turns its screen off while it exposes. With exposures of a second and longer the app therefore leaves about 4 seconds after each
+shot to look at the stack ("next in ... s" at the top). Each key pressed meanwhile adds about 4 seconds.
+
+| Menu: Exposure → Between shots | What it does |
+|---|---|
+| Auto (the default) | about 4 seconds with exposures of a second and longer, nothing with shorter ones |
+| None | one shot after the other. There is next to nothing to see on the camera then: for watching on a phone or computer |
+| 5 to 60 s | this long, whatever the exposure |
+
+The page for [phones and computers](#over-wi-fi) is made apart from the camera's screen and is meant to work during exposures
+as well (not checked on the camera with long ones).
+
+Setup → Screen in a shot → Keep on (test) asks the camera to leave its screen on while it exposes. Whether that works is not known yet. If the
+camera restarts during a shot, the setting is off again at the next start.
+
 ### Focus assist
 
 Press C1 on the standby screen, or choose Focus assist in the menu (new in 0.9, not checked on the camera yet). Turn the focus ring
@@ -167,11 +184,11 @@ or aperture always begins a new stack.
 Press C1 on the stack screen, or choose Histogram and levels in the menu. For another key choose Setup → Histogram key, press Centre and
 then the key you want (C2, Fn, AF/MF ...). What Fn or Playback did before moves to C1.
 
-In Live stack with exposures shorter than 4 seconds no shots are taken while the histogram or the menu is open ("Paused", top left).
-Shooting goes on when you close it. Longer exposures go on meanwhile.
+In Live stack no shots are taken while the histogram or the menu is open ("Paused", top left). Shooting goes on when you close it. Opened
+during an exposure, it shows when that shot is over.
 
-Up and down choose a slider, left, right and the dials move
-it, Centre puts it back. Graph, the last row, chooses what the histogram draws as lines: RGB, the overall brightness, R, G or B.
+Up and down choose a slider, left, right and the dials move it, Centre puts it back. Back to defaults, under Picture in the menu, does so
+for all of them and for the picture settings. Graph, the last row, chooses what the histogram draws as lines: RGB, the overall brightness, R, G or B.
 
 | Slider | What it does |
 |---|---|
@@ -179,6 +196,9 @@ it, Centre puts it back. Graph, the last row, chooses what the histogram draws a
 | Low (black) | Everything left of it becomes black. Just left of the sky's hump, it darkens the background |
 | Middle | Becomes middle grey. To the left, faint parts get brighter |
 | High (white) | Everything right of it becomes white |
+
+Levels work on the brightness and leave the hue alone (since 0.14; before, they worked on red, green and blue one by one, and strong settings
+made strong colours).
 
 Only the view changes, not the stack. Saved JPEGs have it, FITS files do not. Burnt-out parts hold no data and stay white.
 
