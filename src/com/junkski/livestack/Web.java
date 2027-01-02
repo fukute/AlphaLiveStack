@@ -93,7 +93,7 @@ final class Web {
             }
             if (path.equals("/list")) { text(out, "200 OK", "application/json", list(), body); return; }
             // nothing but the app's own files: no other name gets to the card
-            if (path.matches("/ST[0-9]{4}\\.(JPG|FIT)") || path.equals("/LOG.TXT")) {
+            if (path.matches("/ST[0-9]{4}\\.(JPG|FIT)|/TL[0-9]{4}\\.MOV") || path.equals("/LOG.TXT")) {
                 File f = new File(Card.dir(), path.substring(1));
                 if (f.isFile()) { file(out, f, path, body); return; }
             }
@@ -126,7 +126,7 @@ final class Web {
 
     private static void file(OutputStream out, File f, String path, boolean body) throws java.io.IOException {
         long n = f.length();
-        head(out, "200 OK", path.endsWith("JPG") ? "image/jpeg" : path.endsWith("TXT") ? "text/plain" : "application/octet-stream", n, path.endsWith("FIT") ? f.getName() : null);
+        head(out, "200 OK", path.endsWith("JPG") ? "image/jpeg" : path.endsWith("TXT") ? "text/plain" : path.endsWith("MOV") ? "video/quicktime" : "application/octet-stream", n, path.endsWith("FIT") || path.endsWith("MOV") ? f.getName() : null);
         if (!body) return;
         InputStream in = new FileInputStream(f);
         try {
@@ -136,7 +136,7 @@ final class Web {
         } finally { in.close(); }
     }
 
-    /** the saved stacks, newest first: [name, bytes of the JPEG, bytes of the FITS file] */
+    /** the saved stacks, newest first: [name, bytes of the JPEG, bytes of the FITS file], then the films */
     private static String list() {
         List<File> l = Card.results();
         StringBuilder b = new StringBuilder("[");
@@ -144,6 +144,11 @@ final class Web {
             String n = l.get(i).getName().substring(0, 6);
             if (b.length() > 1) b.append(',');
             b.append("[\"").append(n).append("\",").append(l.get(i).length()).append(',').append(new File(Card.dir(), n + ".FIT").length()).append(']');
+        }
+        l = Card.movies();                                     // and the films: [name, 0, bytes]
+        for (int i = l.size() - 1; i >= 0; i--) {
+            if (b.length() > 1) b.append(',');
+            b.append("[\"").append(l.get(i).getName().substring(0, 6)).append("\",0,").append(l.get(i).length()).append(']');
         }
         return b.append(']').toString();
     }

@@ -1,14 +1,16 @@
 package com.junkski.livestack;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -32,6 +34,15 @@ final class Engine {
         void onMessage(String text);
     }
 
+    /** who gets each shot as it is, when that is the job. On the engine thread */
+    interface Taker {
+        void take(File f, Shot s);
+        void nothing();
+    }
+
+    /** what becomes of the shots: a stack, a film of the camera's own pictures, of each shot as it is drawn here or of the stack as it grows, or they are sent away */
+    static final int STACKING = 0, FILM_CAMERA = 1, FILM_EACH = 2, FILM_GROWING = 3, SENDING = 4;
+
     static final int W = 640, H = 480, DARK_SHOTS = 10;
 
     private final Handler ui = new Handler();
@@ -51,11 +62,13 @@ final class Engine {
     private volatile boolean fast, clip = true;
     /** ALIGN_* */
     private volatile int align;
+    private volatile int wantedBin, liveBin = 1;
+    private volatile Taker taker;
     static final int ALIGN_AUTO = 0, ALIGN_STARS = 1, ALIGN_NONE = 2;
     private File last;                    // find thread only
     private long drawn;
     private boolean ready, darkRun;       // work thread only, like the rest of the native state
-    private int totalMs, lastIso, darkCount, bin, seen, saved;      // saved: pictures in the stack when it was last saved
+    private int totalMs, lastIso, darkCount, bin, job, seen, saved;      // saved: pictures in the stack when it was last saved
     private volatile int shot, storedShot;      // counts shots taken, and the last of them the camera reported as saved
     private volatile boolean reports;     // whether it reports that at all
 
@@ -82,7 +95,7 @@ final class Engine {
                     if (before.isAlive()) throw new IllegalStateException("two at once");
                 }
                 Native.crashFile(new File(Card.dir(), "CRASH.TXT").getPath());
-                bin = binning;
+                bin = wantedBin = binning;
                 ready = Native.init(bin) == Native.OK;
             } catch (Throwable t) { Card.log("engine: " + t); }
             if (!ready) say(Text.get("msg.engine"));
@@ -93,14 +106,33 @@ final class Engine {
     void setOptions(boolean fastRead, boolean reject, int alignment) { fast = fastRead; clip = reject; align = alignment; }
     private int flags() { return (clip ? Native.CLIP : 0) | (align == ALIGN_NONE ? Native.NOALIGN : align == ALIGN_AUTO ? Native.AUTOALIGN : 0); }
 
-    /** 4 or 8; empties the stack */
+    /** so many pixels of the sensor both ways become one: 2, 4 or 8; empties the stack */
     void setBinning(final int b) {
         generation++;
-        work.post(new Runnable() { public void run() { if (ready) { bin = b; ready = Native.init(b) == Native.OK; Card.log("engine: binning " + b); } } });
+        wantedBin = b;
+        work.post(new Runnable() { public void run() { if (ready) useBin(b); } });
     }
+
+    /** the same for the live view: 1 or 2, from the next picture on */
+    void setLiveBinning(int b) { liveBin = b; }
+
+    private void useBin(int b) { bin = b; ready = Native.init(b) == Native.OK; Card.log("engine: binning " + b); }
+
+    void setTaker(Taker t) { taker = t; }
 
     /** the camera says a shot is on the card */
     void stored(int status, String folder, String file) { reports = true; storedShot = shot; Card.log("camera: stored " + folder + "/" + file + " status " + status); }
+
+    /** for a Taker, on the engine thread: the shot in the three colours of blocks of so many pixels, without a dark */
+    boolean load(File f, int b) {
+        if (bin != b) useBin(b);
+        if (!ready) return false;
+        Native.reset();
+        Native.darkClear();
+        int r = Native.load(f.getPath(), 0);
+        if (r != Native.OK) Card.log("engine: load " + f.getName() + " at " + b + " = " + r);
+        return r == Native.OK;
+    }
 
     private void say(final String s) { Card.log("ui: " + s); ui.post(new Runnable() { public void run() { listener.onMessage(s); } }); }
     private synchronized void addPending(int v) { pending += v; }
@@ -122,7 +154,13 @@ final class Engine {
         find.post(new Runnable() { public void run() {
             waitUntilStored(n, gen);
             final File f = gen == generation ? waitForFile(gen) : null;
-            if (f == null) { addPending(-1); if (gen == generation) say(Text.get("msg.nofile")); return; }
+            if (f == null) {
+                addPending(-1);
+                if (gen != generation) return;
+                say(Text.get("msg.nofile"));
+                work.post(new Runnable() { public void run() { Taker t = taker; if (job == SENDING && t != null) t.nothing(); } });
+                return;
+            }
             last = f;
             waitUntilWhole(f, gen);
             process(f, exposureMs, iso, dark, gen);
@@ -191,6 +229,7 @@ final class Engine {
             Card.log("replay: " + l.get(0).getName() + " to " + l.get(l.size() - 1).getName() + ", " + l.size() + ", " + s.text());
             work.post(new Runnable() { public void run() { if (gen == generation && ready) loadDark(s.ms(), s.iso); } });
             for (File f : l) { addPending(1); process(f, FROM_FILE, 0, false, gen); }
+            work.post(new Runnable() { public void run() { if (gen == generation) closeFilm(); } });
         } });
     }
     private static final int FROM_FILE = -1;                   // exposure and ISO as the file says
@@ -215,11 +254,15 @@ final class Engine {
     private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
         attend();
         if (gen != generation) return;
+        if (!dark && (job == FILM_CAMERA || job == SENDING)) { photo(f, exposureMs, gen); return; }
         if (exposureMs == FROM_FILE) { Shot s = Shot.read(f); exposureMs = s.ms(); iso = s.iso; }
         long t0 = SystemClock.uptimeMillis();
-        if (bin == 4 && info()[Native.I_FRAMES] == 0) {                  // about 20 MB for a whole α7S frame
+        if (job == FILM_EACH && !dark) Native.reset();
+        while (bin < 8 && info()[Native.I_FRAMES] == 0) {                // about 70 and 20 MB for a whole α7S frame at 2x2 and 4x4
             int kb = Diag.availableKb();
-            if (kb >= 0 && kb < 26000) { bin = 8; Native.init(8); say(Text.get("msg.lowmemory")); Card.log("engine: only " + kb + " KB available"); }
+            if (kb < 0 || kb >= (bin == 2 ? 84000 : 26000)) break;
+            Card.log("engine: only " + kb + " KB available");
+            coarser(exposureMs, iso, dark);
         }
         int r = Native.E_SHORT;
         boolean talk = seen++ < 3;                                       // the first frames step by step: this is where a run dies
@@ -229,10 +272,9 @@ final class Engine {
             if (r != Native.E_SHORT && r != Native.E_OPEN && (r != Native.E_FORMAT || i >= 8)) break;
             SystemClock.sleep(250);
         }
-        if (r == Native.E_MEM && bin == 4) {                             // little memory left: half the resolution
-            Card.log("engine: out of memory, binning 8x8");
-            bin = 8;
-            Native.init(8);
+        while (r == Native.E_MEM && bin < 8 && ready) {                  // little memory left: half the resolution
+            Card.log("engine: out of memory");
+            coarser(exposureMs, iso, dark);
             r = Native.load(f.getPath(), fast ? 1 : 0);
         }
         long t1 = SystemClock.uptimeMillis();
@@ -240,9 +282,10 @@ final class Engine {
         if (r != Native.OK) { Card.log("engine: load " + f + " = " + r); frame(r, 0); return; }
         if (dark) { addDark(exposureMs, iso); return; }
         if (talk) Card.log("> stack" + Diag.memory());
-        r = Native.stack(flags());
+        r = Native.stack(job == FILM_EACH ? Native.NOALIGN : flags());
         long t2 = SystemClock.uptimeMillis();
         if (r == Native.OK) { totalMs += exposureMs; lastIso = iso; }
+        if (r == Native.OK && (job == FILM_EACH || job == FILM_GROWING)) film();
         frame(r, (int) (t2 - t0));
         if (talk) Card.log("> render");
         boolean skip = pending > 1 && t2 - drawn < 12000 && !redraw && changed < drawn;      // behind: count the next frame first, draw later
@@ -256,8 +299,112 @@ final class Engine {
 
     private static int[] info() { int[] i = new int[Native.I_COUNT]; Native.info(i); return i; }
 
+    private void coarser(int exposureMs, int iso, boolean dark) {
+        useBin(bin * 2);
+        String how = bin + "x" + bin;
+        say(Text.get("msg.lowmemory", how));
+        if (dark) Native.darkBegin(); else loadDark(exposureMs, iso);
+    }
+
+    // ---- shots that are not stacked
+
+    private int photos, photoW, photoH;            // since begin()
+    private byte[] photo;                          // the camera's picture of the last one
+    private final Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    /** a shot goes into the film, or away, as the camera made it */
+    private void photo(File f, int exposureMs, int gen) {
+        long t0 = SystemClock.uptimeMillis();
+        Shot s = null;
+        byte[] j = null;
+        for (int i = 0; i < 40 && gen == generation && j == null; i++) {  // the camera may still be writing it
+            s = Shot.read(f);
+            try { if (s.previewSize > 0 && f.length() >= (long) s.previewAt + s.previewSize) j = Shot.part(f, s.previewAt, s.previewSize); } catch (Exception e) { Card.log("photo: " + e); }
+            if (j != null && Movie.size(j, j.length) == 0) { Card.log("photo: " + f.getName() + " has no picture to use"); break; }
+            if (j == null) SystemClock.sleep(250);
+        }
+        if (gen != generation || s == null) return;
+        int size = j == null ? 0 : Movie.size(j, j.length);
+        long t1 = SystemClock.uptimeMillis(), t2;
+        Taker t = taker;
+        if (job == SENDING) { if (t != null) t.take(f, s); } else if (size != 0) film(j, j.length);
+        t2 = SystemClock.uptimeMillis();
+        if (size == 0 && job == FILM_CAMERA) { frame(Native.E_FORMAT, 0); return; }
+        totalMs += exposureMs == FROM_FILE ? s.ms() : exposureMs;
+        photos++;
+        if (size != 0) { photo = j; photoW = size >>> 16; photoH = size & 0xffff; }
+        frame(Native.OK, (int) (t2 - t0));
+        if (size != 0 && (pending <= 1 || t2 - drawn > 4000)) { show(j); drawn = SystemClock.uptimeMillis(); }
+        webNow();
+        if (photos < 4 || photos % 20 == 0) Card.log("photo " + photos + " " + f.getName() + " " + photoW + "x" + photoH + " | read " + (t1 - t0) + " use " + (t2 - t1) + " show " + (SystemClock.uptimeMillis() - t2) + " ms");
+    }
+
+    private void show(byte[] j) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        for (o.inSampleSize = 1; photoW / o.inSampleSize > 1200; ) o.inSampleSize *= 2;
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
+        Bitmap b = null;
+        try { b = BitmapFactory.decodeByteArray(j, 0, j.length, o); } catch (Throwable t) { Card.log("photo: " + t); }
+        if (b == null) return;
+        int h = Math.min(H, W * b.getHeight() / b.getWidth()), w = Math.min(W, H * b.getWidth() / b.getHeight());
+        synchronized (bitmap) {
+            Canvas c = new Canvas(bitmap);
+            c.drawColor(Color.BLACK);
+            c.drawBitmap(b, null, new Rect((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), smooth);
+        }
+        b.recycle();
+        ui.post(new Runnable() { public void run() { listener.onImage(); } });
+    }
+
+    // ---- films
+
+    private volatile int perSecond = 24;
+    private Movie film;                            // work thread only
+    private int lost;
+
+    /** pictures a second, for films that begin from now on */
+    void setFilm(int fps) { perSecond = fps; }
+
+    /** the stack as it is drawn */
+    private void film() {
+        int[] in = info();
+        int w = in[Native.I_W], h = in[Native.I_H];
+        while (w > 1400) { w /= 2; h /= 2; }
+        int n = jpeg(w & ~1, h & ~1, 90, true);
+        if (n <= 0) { Card.log("film: picture " + n); lost++; return; }
+        byte[] b = new byte[n];
+        jpegs.rewind();
+        jpegs.get(b);
+        film(b, n);
+    }
+
+    private void film(byte[] j, int n) {
+        try {
+            if (film == null) { film = new Movie(Card.nextMovie(), perSecond); lost = 0; Card.log("film: " + film.file.getName() + " at " + perSecond); }
+            if (film.add(j, n)) return;
+            if (Movie.size(j, n) != (film.width() << 16 | film.height())) { lost++; return; }
+            closeFilm();                                       // full: on with the next one
+            film = new Movie(Card.nextMovie(), perSecond);
+            film.add(j, n);
+        } catch (Exception e) { Card.log("film: " + e); say(Text.get("msg.notsaved")); }
+    }
+
+    private void closeFilm() {
+        Movie m = film;
+        film = null;
+        if (m == null) return;
+        m.close();
+        if (m.frames > 0) say(Text.get("msg.film", m.file.getName(), m.frames, Math.round(m.seconds() * 10) / 10f));
+        Card.log("film: " + m.frames + " pictures of " + m.width() + "x" + m.height() + ", " + m.file.length() + " bytes, " + lost + " left out");
+    }
+
+    /** once the shots taken so far are in it */
+    void endFilm() { find.post(new Runnable() { public void run() { work.post(new Runnable() { public void run() { closeFilm(); } }); } }); }
+
     private void frame(final int r, final int ms) {
         final int[] in = info();
+        if (job == FILM_CAMERA || job == SENDING) { in[Native.I_FRAMES] = photos; in[Native.I_W] = photoW; in[Native.I_H] = photoH; }
+        else if (job == FILM_EACH && film != null) in[Native.I_FRAMES] = film.frames;
         final int total = totalMs;
         if (r == Native.OK) { content++; webSoon(); }
         final int of = inStack;
@@ -294,12 +441,17 @@ final class Engine {
     }
 
     /** drops what is queued and starts an empty stack, with the dark for these settings when there is one */
-    void begin(final int exposureMs, final int iso, final boolean live) {
+    void begin(final int exposureMs, final int iso, final boolean live, final int what) {
         generation++;
         final int number = ++stack;
         work.post(new Runnable() { public void run() {
+            closeFilm();
             inStack = number;
             if (!ready) return;
+            job = what;
+            photos = photoW = photoH = 0;
+            photo = null;
+            if (bin != wantedBin) useBin(wantedBin);           // there was too little memory last time, or a computer wanted another one
             darkRun = false;
             totalMs = saved = 0;
             content++;
@@ -392,6 +544,7 @@ final class Engine {
                     continue;
                 }
                 last = SystemClock.uptimeMillis();
+                b = half(b);
                 copyLive(b);
                 r = Native.liveAdd(livePixels, b.getWidth(), b.getHeight());
                 b.recycle();
@@ -434,6 +587,14 @@ final class Engine {
         if (livePixels == null || livePixels.capacity() < need) livePixels = ByteBuffer.allocateDirect(need).order(ByteOrder.nativeOrder());
         livePixels.clear();
         b.copyPixelsToBuffer(livePixels);
+    }
+
+    /** two by two pixels to one */
+    private Bitmap half(Bitmap b) {
+        if (liveBin < 2) return b;
+        Bitmap s = Bitmap.createScaledBitmap(b, b.getWidth() / 2, b.getHeight() / 2, true);
+        if (s != b) b.recycle();
+        return s;
     }
 
     static final int SPOT = 28;            // pixels of the live view across the part that is shown enlarged
@@ -498,44 +659,29 @@ final class Engine {
     // ---- saving
     void save(final boolean quiet) {
         work.post(new Runnable() { public void run() {
-            if (!ready) return;
+            if (!ready || quiet && job != STACKING && job != FILM_GROWING) return;
             int[] in = info();
             if (in[Native.I_FRAMES] == 0) { if (!quiet) say(Text.get("msg.nothing")); return; }
             if (quiet && in[Native.I_FRAMES] == saved) return;          // nothing new since
             File base = Card.nextResult();
             int r = Native.saveFits(base.getPath() + ".FIT", totalMs, lastIso);
             if (r == Native.OK) saved = in[Native.I_FRAMES];
-            boolean jpg = saveJpeg(new File(base.getPath() + ".JPG"), in[Native.I_W], in[Native.I_H]);
-            say(r == Native.OK ? Text.get("msg.saved", base.getName() + (jpg ? " (FITS+JPEG)" : " (FITS)")) : Text.get("msg.notsaved"));
+            int n = Native.jpeg(base.getPath() + ".JPG", null, in[Native.I_W], in[Native.I_H], 95, 0, look());
+            if (n <= 0) Card.log("jpeg: " + n);
+            say(r == Native.OK ? Text.get("msg.saved", base.getName() + (n > 0 ? " (FITS+JPEG)" : " (FITS)")) : Text.get("msg.notsaved"));
         } });
     }
 
-    private boolean saveJpeg(File f, int w, int h) {
-        FileOutputStream o = null;
-        try {
-            o = new FileOutputStream(f);
-            return jpeg(o, 95, w, h);
-        } catch (Throwable t) { Card.log("jpeg: " + t); return false; }
-        finally { if (o != null) try { o.close(); } catch (Exception e) { Card.log("jpeg: " + e); } }
-    }
+    private int[] look() { synchronized (params) { return params.clone(); } }
 
-    /** the whole stack, pixel for pixel, with the settings of the display */
-    private boolean jpeg(OutputStream o, int quality, int w, int h) {
-        Bitmap b = null;
-        try {
-            ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder());
-            int[] p;
-            synchronized (params) { p = params.clone(); }
-            p[Native.P_ZOOM] = 1;
-            p[Native.P_PANX] = p[Native.P_PANY] = 512;
-            p[Native.P_NIGHT] = p[Native.P_DEPTH4] = p[Native.P_DRAFT] = 0;
-            if (Native.render(buf, w, h, p, 0) != Native.OK) return false;
-            b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
-            b.copyPixelsFromBuffer(buf);
-            return b.compress(Bitmap.CompressFormat.JPEG, quality, o);
-        } catch (Throwable t) { Card.log("jpeg: " + t); return false; }
-        finally { if (b != null) b.recycle(); }
+    /** the stack as a JPEG in jpegs: its length, or an error */
+    private int jpeg(int w, int h, int quality, boolean half) {
+        if (jpegs == null) jpegs = ByteBuffer.allocateDirect(1200000);
+        int n = Native.E_MEM;
+        for (; n == Native.E_MEM && quality > 40; quality -= 20) n = Native.jpeg(null, jpegs, w, h, quality, half ? 1 : 0, look());      // too large for the buffer: only ever with noise all over
+        return n;
     }
+    private ByteBuffer jpegs;
 
     // ---- for browsers on the Wi-Fi
 
@@ -580,13 +726,21 @@ final class Engine {
         int c = content;
         if (!webWanted() || !ready || webOf == c || webWait() > 0) return;
         int[] in = info();
-        if (in[Native.I_FRAMES] == 0) { webOf = c; webJpeg = null; webNumber = 0; return; }
         long t = SystemClock.uptimeMillis();
-        ByteArrayOutputStream o = new ByteArrayOutputStream(300000);
-        if (!jpeg(o, 88, in[Native.I_W], in[Native.I_H])) { webCost = 5000; webMade = t; return; }
-        webJpeg = o.toByteArray();
+        if (photo != null) webJpeg = photo;
+        else if (in[Native.I_FRAMES] == 0) { webOf = c; webJpeg = null; webNumber = 0; return; }
+        else {
+            int w = in[Native.I_W], h = in[Native.I_H], n;
+            while (w > 1400) { w /= 2; h /= 2; }
+            n = jpeg(w, h, 88, false);
+            if (n <= 0) { webCost = 5000; webMade = t; return; }
+            byte[] b = new byte[n];
+            jpegs.rewind();
+            jpegs.get(b);
+            webJpeg = b;
+        }
         webOf = c;
-        webFrames = in[Native.I_FRAMES];
+        webFrames = photo != null ? photos : job == FILM_EACH ? 1 : in[Native.I_FRAMES];
         webNumber = ++webCount;
         webMade = SystemClock.uptimeMillis();
         webCost = webMade - t;
@@ -597,6 +751,6 @@ final class Engine {
         generation++;
         liveWanted = false;
         find.post(new Runnable() { public void run() { findThread.getLooper().quit(); } });
-        work.post(new Runnable() { public void run() { if (ready) Native.free(); ready = false; workThread.getLooper().quit(); } });
+        work.post(new Runnable() { public void run() { closeFilm(); if (ready) Native.free(); ready = false; workThread.getLooper().quit(); } });
     }
 }

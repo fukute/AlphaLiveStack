@@ -175,6 +175,8 @@ final class Cam {
         try {
             ex.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
                 public void onShutterSpeedChange(CameraEx.ShutterSpeedInfo i, CameraEx c) {
+                    int turned = ordered, longer = i.currentShutterSpeed_d > 0 && d > 0 ? Float.compare((float) i.currentShutterSpeed_n / i.currentShutterSpeed_d, (float) n / d) : 0;
+                    if (turned != 0 && longer != 0) up = Integer.signum(longer) * turned;
                     n = i.currentShutterSpeed_n;
                     d = i.currentShutterSpeed_d;
                     events.onExposureChanged();
@@ -236,7 +238,20 @@ final class Cam {
     /** the release of the shutter button; the camera keeps shooting-state until it hears it */
     void endShot() { if (ex != null) try { ex.cancelTakePicture(); } catch (Throwable t) { Card.log("camera: cancelTakePicture: " + t); } }
 
+    private volatile int ordered, up;      // the last step asked for; which way makes the exposure longer, 0 until one has been seen
+
+    /** so many thirds of a stop from the speed there is to this one; positive: longer */
+    int thirdsTo(float seconds) { return n <= 0 || d <= 0 ? 0 : (int) Math.round(3 * Math.log(seconds * d / n) / Math.log(2)); }
+
+    /** towards a longer exposure or a shorter one; only a try of one step while it is not known which way is which */
+    int lengthen(int thirds) {
+        int k = up == 0 ? 1 : Math.abs(thirds), way = Integer.signum(thirds) * (up == 0 ? 1 : up);
+        for (int i = 0; i < k; i++) stepShutter(way);
+        return k;
+    }
+
     void stepShutter(int dir) {
+        ordered = dir;
         if (ex != null) try { if (dir > 0) ex.incrementShutterSpeed(); else ex.decrementShutterSpeed(); } catch (Throwable t) { Card.log("camera: shutter step: " + t); }
     }
 
@@ -251,7 +266,9 @@ final class Cam {
         setIso(isos.get(at));
     }
 
-    private void setIso(final int v) {
+    List<Integer> isos() { return isos; }
+
+    void setIso(final int v) {
         set("iso", new Change() { public void apply(Camera.Parameters p, CameraEx.ParametersModifier m) { m.setISOSensitivity(v); } });
         iso = v;
         events.onExposureChanged();

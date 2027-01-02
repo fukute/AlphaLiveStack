@@ -90,22 +90,29 @@ final class Card {
 
     static File newest() { List<File> l = newestRaws(1); return l.isEmpty() ? null : l.get(0); }
 
-    /** next free ST0001-style name, without extension */
-    static File nextResult() {
+    /** next free name like ST0001, without extension */
+    static File nextResult() { return next("ST"); }
+    static File nextMovie() { return new File(next("TL").getPath() + ".MOV"); }
+
+    private static File next(String kind) {
         File d = dir();
         int top = 0;
         String[] names = d.list();
         if (names != null) for (String n : names)
-            if (n.length() == 10 && n.toUpperCase(Locale.US).startsWith("ST"))
+            if (n.length() == 10 && n.toUpperCase(Locale.US).startsWith(kind))
                 try { top = Math.max(top, Integer.parseInt(n.substring(2, 6))); } catch (NumberFormatException e) { /* not ours */ }
-        return new File(d, String.format(Locale.US, "ST%04d", top % 9999 + 1));
+        return new File(d, String.format(Locale.US, "%s%04d", kind, top % 9999 + 1));
     }
 
     /** the JPEGs of the saved stacks, oldest first */
-    static List<File> results() {
+    static List<File> results() { return ours("ST[0-9]{4}\\.JPG"); }
+    /** the films */
+    static List<File> movies() { return ours("TL[0-9]{4}\\.MOV"); }
+
+    private static List<File> ours(String pattern) {
         List<File> out = new ArrayList<File>();
         String[] names = dir().list();
-        if (names != null) for (String n : names) if (n.length() == 10 && n.toUpperCase(Locale.US).matches("ST[0-9]{4}\\.JPG")) out.add(new File(dir(), n));
+        if (names != null) for (String n : names) if (n.length() == 10 && n.toUpperCase(Locale.US).matches(pattern)) out.add(new File(dir(), n));
         Collections.sort(out);
         return out;
     }

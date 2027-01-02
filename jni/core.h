@@ -29,6 +29,7 @@ enum { P_STRETCH, P_BLACK, P_SAT, P_RGAIN, P_BGAIN, P_BG, P_NR, P_ZOOM,
        P_LOW, P_MID, P_HIGH,      /* levels, 0..100 of the histogram: what becomes black, middle grey and white */
        P_DRAFT,                   /* every second pixel both ways, to follow a slider */
        P_HOLD,                    /* the stretch follows the noise of the stack (0), of its first frame (2), or what is between (1) */
+       P_COLOUR,                  /* against colour noise: 0 none, 1 in the sky, 2 also in the stars, 3 strong */
        P_COUNT };
 #define LS_BINS 128               /* of each histogram */
 #define LS_HISTS 4                /* red, green, blue, brightness */
@@ -43,7 +44,7 @@ enum { F_STARS, F_SIZE100, F_X, F_Y, F_SHARP, F_COUNT };     /* ls_focus */
 extern const char *volatile ls_phase;        /* what the engine is doing, for the crash report */
 void ls_crash_init(const char *file);
 int  ls_ms(void);                             /* a clock in milliseconds */
-int  ls_init(int bin);                       /* 4 or 8 */
+int  ls_init(int bin);                       /* 2, 4 or 8 pixels of the sensor both ways become one */
 void ls_free(void);
 void ls_reset(void);
 int  ls_load(const char *path, int fast);    /* decode + bin into the current frame */
@@ -58,8 +59,15 @@ int  ls_dark_save(const char *path, int tag);
 int  ls_dark_load(const char *path, int tag);
 void ls_info(int *out);
 int  ls_render(uint16_t *dst565, int dw, int dh, const int *p, int source); /* source 0 stack, 1 current frame */
+/* the stack as a JPEG, as large as it is or reduced: into a file, or into memory when path is 0. half: colour at half the resolution. Bytes, or an error */
+int  ls_jpeg(const char *path, uint8_t *out, int cap, int w, int h, int quality, int half, const int *p);
 void ls_histogram(int *out);                  /* LS_HISTS * LS_BINS: of the last ls_render, before the levels */
 int  ls_focus(const uint8_t *rgba, int w, int h, int *out);   /* a live-view picture: star sizes and the sharpness of the middle, F_* */
 int  ls_save_fits(const char *path, int exptime_ms, int iso);
+/* a shot for a computer, in base64: see core.c */
+int  ls_raw_size(const char *path, int *out2);
+int  ls_send_begin(const char *path, int bin, int x, int y, int w, int h, const uint8_t *head, int nhead);
+int  ls_send_next(uint8_t *out, int cap);
+void ls_send_end(void);
 void ls_test_transform(int *out4);           /* a,b (Q16), tx,ty (Q16) of the last match */
 #endif

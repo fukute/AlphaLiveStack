@@ -85,12 +85,12 @@ function list() {
       var li = document.createElement("li"), s = document.createElement("span");
       s.textContent = f[0];
       li.appendChild(s);
-      [["JPG", f[1]], ["FIT", f[2]]].forEach(function (k) {
+      (f[0].slice(0, 2) === "TL" ? [["MOV", f[2]]] : [["JPG", f[1]], ["FIT", f[2]]]).forEach(function (k) {
         if (!k[1]) return;
         var a = document.createElement("a");
         a.href = "/" + f[0] + "." + k[0];
-        if (k[0] === "JPG") a.target = "_blank"; else a.download = f[0] + ".FIT";
-        a.textContent = (k[0] === "JPG" ? "JPEG " : "FITS ") + (k[1] / 1048576).toFixed(1) + " MB";
+        if (k[0] === "JPG") a.target = "_blank"; else a.download = f[0] + "." + k[0];
+        a.textContent = ({ JPG: "JPEG ", FIT: "FITS ", MOV: "MOV " })[k[0]] + (k[1] / 1048576).toFixed(1) + " MB";
         li.appendChild(a);
       });
       u.appendChild(li);

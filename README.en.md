@@ -22,8 +22,10 @@ No computer or phone is needed while shooting.
 | Live stack | RAW exposures of 1–30 s one after another, aligned on the stars (shift, rotation, meridian flip) and averaged |
 | Storage stack | Stacks ARW files already on the card: choose the first and the last while looking at them, or the newest 10–200 |
 | Live stack view | Keeps stacking the live view itself (640×360 to 424) while you watch the picture grow. No shutter, no files on the card |
+| Time lapse | Makes a film (MOV) in the camera, from shots taken at an interval or from pictures on the card: the camera's own pictures (Full HD), each shot developed here, or the stack as it grows ([time lapse](#time-lapse)) |
+| INDI camera | The camera becomes an INDI device on the Wi-Fi: KStars/Ekos and other astronomy programs take the shots and receive the pictures ([INDI](#as-an-indi-camera)) |
 | Automatic rejection | Frames dimmed by cloud or impossible to align are left out; satellite and aircraft trails are rejected per pixel |
-| Processing | Light-pollution gradient, automatic stretch, saturation, red, blue, noise reduction, hot pixels, dark subtraction |
+| Processing | Light-pollution gradient, automatic stretch, saturation, red, blue, noise reduction, colour noise reduction, binning (2×2, 4×4, 8×8), hot pixels, dark subtraction |
 | Exposure | Shutter speed, ISO, aperture and white balance from the menu; changed while stacking, they start the stack anew |
 | Focus assist | Keeps measuring the size of the stars (or the sharpness of a scene): number, percentage of the best so far, a line of the last 20 seconds and the star enlarged |
 | Levels | View gain, low (black), middle and high (white) on sliders under a histogram (RGB, overall brightness, R, G or B) |
@@ -37,7 +39,7 @@ The screens are in English, Japanese, German, French and Spanish. They follow th
 does not have it), and "言語 / Language" in the menu picks one. No native speaker has checked the German, French and Spanish
 yet. To correct a text or add a language, see [docs/en/DEVELOPMENT.md](docs/en/DEVELOPMENT.md#languages).
 
-The stack is 1060×708 from RAW files (4×4 binned pixels) and 640×424 from the live view (640×360 when the camera is set to 16:9).
+The stack is 1072×712 from RAW files (4×4 pixels in one, see [binning](#binning-and-colour-noise)) and 640×424 from the live view (640×360 when the camera is set to 16:9).
 
 ## Requirements
 
@@ -194,11 +196,73 @@ Picture, decides:
 | both (default) | the grain goes down and faint objects get brighter |
 | less noise | the brightness stays and only the grain goes down |
 
+### Binning and colour noise
+
+Both are under Picture in the menu.
+
+| Binning | Picture | Good for |
+|---|---|---|
+| 2x2 (fine) | 2144×1424 | Bright clusters, the Moon: small detail. Needs four times the memory and, by estimate, 7 seconds a frame (not yet tried on the camera) |
+| 4x4 (standard) | 1072×712 | Everyday use, 3 to 4 seconds a frame |
+| 8x8 (sensitive) | 536×356 | Faint nebulae: half the noise in each pixel, and faster |
+
+Choose it before a stack begins. When memory runs short the app goes one step coarser by itself. In Live stack view the choice is whether the
+live view is binned 2x2. Each binning needs its own dark.
+
+Colour noise reduction evens out blotches of colour and leaves the detail in brightness alone. Changing it does not restart the stack.
+
+| Setting | Effect |
+|---|---|
+| Off | Every pixel in its own colour |
+| Weak | Smooths the colour of the dark sky |
+| Standard (at first) | Also gives each star one colour |
+| Strong | More of both, for short stacks |
+
+### Time lapse
+
+Set the mode to Time lapse. The films are `TL0001.MOV` and so on in `LIVESTK`, in a format that Macs, iPhones, VLC and editing programs know
+(QuickTime, Photo-JPEG). The page for phones and computers hands them out too. The RAW and JPEG files stay on the card as well.
+
+| Setting | Meaning |
+|---|---|
+| Pictures | Shoot them now, or use those on the card, chosen as for the storage stack |
+| One shot every | From shutter to shutter. When exposing and writing take longer, the shots follow each other at once |
+| Number of shots | 10 to 1000, or until stopped |
+| Film of | **Camera picture**: the 1920×1080 picture the camera puts into each RAW file, as it is (fast). **Developed here**: every shot with this app's processing. **The stack as it grows**: how the picture builds up; the last state is saved as FITS and JPEG too |
+| Film speed | 5 to 30 pictures a second |
+
+The shutter button starts it and, pressed again, closes the film. Changing the exposure with the dials does not interrupt it, as from sunset into
+the night. The index of the film is written every 10 pictures, so that what is there should still play if the battery runs out.
+
+### As an INDI camera
+
+Set the mode to INDI camera and press the shutter: the camera is now an [INDI](https://indilib.org) device. Astronomy programs see it as a camera on the
+network, and **no driver or server is needed on the computer**.
+
+1. Connect the computer to the Wi-Fi shown on the camera (or use your own network: Connection → Access point)
+2. Enter the address shown (`192.168.122.1` when connected directly) and port `7624` as the INDI server. In KStars make an Ekos profile with Remote,
+   and pick any one CCD, such as CCD Simulator: the name need not match
+3. KStars asks once for the sensor: `4288 x 2848`, pixel size `8.40`
+4. To stop, press the camera's shutter button
+
+| What it does | Details |
+|---|---|
+| Exposure | 1/8000 to 30 s, at the nearest shutter speed the camera has (no bulb). Can be aborted |
+| ISO | Any the camera has |
+| Picture | FITS (16 bits) or the RAW file itself (ARW). Binning 1 is the Bayer pattern as it is, 2, 4 and 8 are RGB. Subframes work |
+| On the camera | The last shot; the centre button switches to the live view |
+
+* A picture is about 24 MB as FITS and 13 MB as ARW, which can take more than 10 seconds over this Wi-Fi. ARW or binning is quicker
+* The shots stay on the card as always
+* INDI has no passwords: while this mode runs, anybody on the same Wi-Fi can take pictures
+* Tested with KStars 3.6.2 and the tools of the INDI library 1.9.9 against the simulated camera. **Not yet over the real camera's Wi-Fi**
+* There is no ASCOM support
+
 ### Live stack view
 
 The app takes the live-view pictures the camera hands out (JPEG), averages about a second of them at a time, aligns that on the
 stars and adds it. The picture grows without waiting; its quality does not reach that of Live stack, which uses RAW (8 bits and
-a small picture against 14 bits and 1060×708).
+a small picture against 14 bits and 1072×712).
 
 * Shutter speed, ISO and aperture set the brightness. The α7S yields about 6 pictures a second. It has no slow-shutter live view, so
   single pictures cannot be exposed for long: Live stack suits faint objects better
@@ -220,7 +284,7 @@ A phone or a computer can show the stack in its browser; no app is needed there 
 | Access point | At home: register the access point under Wireless in the camera's menu first. Anybody on that Wi-Fi can look |
 
 * The page follows by itself and says how many frames are in the picture and how old it is. While you hold the button for the first
-  picture, it shows that of the same stack, to compare the noise. The picture is 1060×708 from RAW stacks and 640×360 to 424 from Live stack view
+  picture, it shows that of the same stack, to compare the noise. The picture is 1072×712 from RAW stacks and 640×360 to 424 from Live stack view
 * Brightness and levels are those set on the camera. The page cannot operate the camera
 * Saved pictures gives you the JPEG and FITS files of `LIVESTK`. Red light keeps your eyes adapted to the dark
 * If the phone says that there is no internet connection, stay connected
@@ -250,7 +314,7 @@ To watch it while it runs, use Wi-Fi (apps do not run while the camera is connec
 2. On the camera, in Tweak → Developer, tick Enable Wifi and Enable ADB (the address is shown). Set the camera's Power Save Start Time to a long one
 3. Run `tools/camera_debug.sh wifi 192.168.x.x`, then run Live Stack on the camera
 
-If memory seems short, set Resolution to Light (1/2) in the menu: it takes about a quarter of the memory.
+If memory seems short, set Binning to 8x8 in the menu: it takes about a quarter of the memory.
 
 ## Documents
 

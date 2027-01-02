@@ -32,3 +32,19 @@ JNIEXPORT void JNICALL F(histogram)(JNIEnv *e, jclass c, jintArray a) { static j
 JNIEXPORT jint JNICALL F(focus)(JNIEnv *e, jclass c, jobject buf, jint w, jint h, jintArray a) { void *d = (*e)->GetDirectBufferAddress(e, buf); jint v[F_COUNT];
     if (!d || w < 64 || h < 64 || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 4 || (*e)->GetArrayLength(e, a) < F_COUNT) return LS_E_MEM;
     int r = ls_focus(d, w, h, (int *)v); ls_phase = "idle"; if (!r) (*e)->SetIntArrayRegion(e, a, 0, F_COUNT, v); return r; }
+/* the picture goes into out when there is no path. Bytes, or an error */
+JNIEXPORT jint JNICALL F(jpeg)(JNIEnv *e, jclass c, jstring js, jobject buf, jint w, jint h, jint quality, jint half, jintArray pa) {
+    jint v[P_COUNT]; if ((*e)->GetArrayLength(e, pa) < P_COUNT) return LS_E_MEM;
+    (*e)->GetIntArrayRegion(e, pa, 0, P_COUNT, v);
+    if (js) { PATH(js) = ls_jpeg(p, 0, 0, w, h, quality, half, (const int *)v); DONE(js); }
+    void *d = buf ? (*e)->GetDirectBufferAddress(e, buf) : 0; if (!d) return LS_E_MEM;
+    int r = ls_jpeg(0, d, (int)(*e)->GetDirectBufferCapacity(e, buf), w, h, quality, half, (const int *)v); ls_phase = "idle"; return r; }
+JNIEXPORT jint JNICALL F(rawSize)(JNIEnv *e, jclass c, jstring s, jintArray a) { jint v[2] = { 0, 0 }; PATH(s) = ls_raw_size(p, (int *)v);
+    if (!rc && (*e)->GetArrayLength(e, a) >= 2) (*e)->SetIntArrayRegion(e, a, 0, 2, v); DONE(s); }
+/* head: a FITS header of n bytes at the beginning of the buffer */
+JNIEXPORT jint JNICALL F(sendBegin)(JNIEnv *e, jclass c, jstring s, jint bin, jint x, jint y, jint w, jint h, jobject buf, jint n) {
+    void *d = (*e)->GetDirectBufferAddress(e, buf); if (!d || (*e)->GetDirectBufferCapacity(e, buf) < n) return LS_E_MEM;
+    PATH(s) = ls_send_begin(p, bin, x, y, w, h, d, n); DONE(s); }
+JNIEXPORT jint JNICALL F(sendNext)(JNIEnv *e, jclass c, jobject buf) { void *d = (*e)->GetDirectBufferAddress(e, buf); if (!d) return LS_E_MEM;
+    int r = ls_send_next(d, (int)(*e)->GetDirectBufferCapacity(e, buf)); ls_phase = "idle"; return r; }
+JNIEXPORT void JNICALL F(sendEnd)(JNIEnv *e, jclass c) { ls_send_end(); }

@@ -7,7 +7,7 @@ JM=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -n 1)"); I="-I$JAVA_HO
 echo "== soft-float helpers"; $CCH -O2 -w tests/softfp_test.c -o out/softfp_test; out/softfp_test
 [ -f out/sim/truth.npy ] || { echo "== simulated ARW files"; "$PY" tests/make_arw.py out/sim 16; }
 SAN="-fsanitize=undefined,address"
-$CCH -O2 -w -g -shared -fPIC $SAN $I jni/core.c jni/jni.c jni/crash.c -o out/host.so
+$CCH -O2 -w -g -shared -fPIC $SAN $I jni/core.c jni/jpeg.c jni/jni.c jni/crash.c -o out/host.so
 $CCH -w -g $SAN $I tests/harness.c -o out/harness.host -ldl
 expect() { "$PY" tests/expect.py "$@"; }
 for m in "0 4" "1 4" "0 8"; do echo "== this computer: fast read, bin = $m"; out/harness.host "$PWD/out/host.so" out/sim 16 $m > out/log.txt; expect out/log.txt; done
@@ -20,8 +20,11 @@ out/harness.host "$PWD/out/host.so" live out/sim/live 64 1 2 > out/log.txt; grep
 echo "== this computer: RAWs and live view in turn"; out/harness.host "$PWD/out/host.so" mix out/sim out/sim/live 6
 echo "== this computer: focus"; out/harness.host "$PWD/out/host.so" focus 640 360 8 out/sim/focus/star*.rgba out/sim/focus/page*.rgba out/sim/focus/empty.rgba > out/log.txt; "$PY" tests/focus.py check out/sim/focus out/log.txt
 "$PY" tests/live_view.py burnt out/sim/burnt make; out/harness.host "$PWD/out/host.so" live out/sim/burnt 4 1 2 > /dev/null; "$PY" tests/live_view.py burnt out/sim/burnt check
-$CCH -O2 -w -g -shared -fPIC $SAN -DMAXFRAMES=16 $I jni/core.c jni/jni.c jni/crash.c -o out/host16.so       # a stack that is full goes on
+$CCH -O2 -w -g -shared -fPIC $SAN -DMAXFRAMES=16 $I jni/core.c jni/jpeg.c jni/jni.c jni/crash.c -o out/host16.so       # a stack that is full goes on
 out/harness.host "$PWD/out/host16.so" live out/sim/live 64 1 1 > out/log.txt; live out/log.txt
+echo "== colour of small things"; [ -f out/sim/colour.ARW ] || "$PY" tests/colour.py make out/sim/colour.ARW
+for b in 4 2; do BIN=$b JPEG=out/colour.jpg out/harness.host "$PWD/out/host.so" files 2 out/colour.ppm 0 0 "6 5 4 100 100 2 0 1 512 512 0 0 0 0 50 100 0 1 2" out/sim/colour.ARW > out/log.txt; "$PY" tests/colour.py check out/files.fit out/colour.ppm; "$PY" tests/colour.py check out/files.fit out/colour.jpg; done
+echo "== a shot for a computer"; "$PY" tests/send_check.py out/sim/DSC00001.ARW out/harness.host "$PWD/out/host.so"
 echo "== decoder against LibRaw"; rm -f out/bin.dat; out/harness.host "$PWD/out/host.so" out/sim 0 0 4 >/dev/null; "$PY" tests/libraw_check.py; "$PY" tests/check.py
 command -v qemu-arm >/dev/null && command -v arm-linux-gnueabi-gcc >/dev/null || { echo "(no qemu-arm: the camera's library was not run)"; exit 0; }
 bash jni/build.sh; arm-linux-gnueabi-gcc $I -O1 -w tests/harness.c -o out/harness.arm -ldl
@@ -31,6 +34,7 @@ $ARM live out/sim/live 16 4 1 > out/log.txt; live out/log.txt; tail -n 2 out/log
 $ARM mix out/sim out/sim/live 3
 $ARM focus 640 360 8 out/sim/focus/star*.rgba out/sim/focus/page*.rgba out/sim/focus/empty.rgba > out/log.txt; "$PY" tests/focus.py check out/sim/focus out/log.txt | tail -n 1
 rm -f out/bin.dat; $ARM out/sim 0 0 4 >/dev/null; "$PY" tests/check.py
+"$PY" tests/send_check.py out/sim/DSC00001.ARW "qemu-arm -L /usr/arm-linux-gnueabi -E LD_LIBRARY_PATH=$PWD/out/native/stub out/harness.arm" "$PWD/out/native/liblivestack.so"
 rm -f out/CRASH.TXT; (CRASH=out/CRASH.TXT $ARM out/sim 1 0 4 >/dev/null 2>&1) || true
 grep -q "signal 0000000b phase render" out/CRASH.TXT || die "no report of a native crash"
 echo "a native crash is reported: $(head -n 1 out/CRASH.TXT | tr -d '\r')"

@@ -7,9 +7,10 @@
 | Place | Contents |
 |---|---|
 | `jni/core.c` | the image engine (C): ARW decoding, star detection, alignment, stacking, display processing, FITS |
+| `jni/jpeg.c` | the JPEG writer |
 | `jni/softfp.c` | floating point and division helpers (no VFP is used) |
 | `jni/crash.c` | writes `CRASH.TXT` when the native code crashes |
-| `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting, `Diag` = records of abnormal ends |
+| `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting, `Movie` = films, `Indi` = the INDI device, `Diag` = records of abnormal ends |
 | `stubs/` | declarations of Sony's classes (to compile only, not in the APK) |
 | `tools/` | setting up a Mac, finding the build tools, installing on the camera; `tools/dev` remakes generated files |
 | `tests/` | see Tests |
@@ -52,7 +53,7 @@ No Java needs changing.
 ## Processing
 
 1. The app takes a shot and waits for its ARW on the card (it does not use any way of being handed RAW data directly)
-2. cRAW to 14 bits → isolated hot pixels out → 4×4 binning to RGB 1060×708 → dark subtraction
+2. cRAW to 14 bits → isolated hot pixels out → 4×4 binning to RGB 1072×712 → dark subtraction → red and blue moved onto the middle of green
 3. Background and noise are measured in cells of 64 pixels; up to 80 stars are found, trails left out
 4. Stars are matched from the previous frame's transform, else by triangles. Least squares for rotation and shift only
 5. Stars below 35% of the reference's brightness mean cloud: rejected. The background is levelled, outliers are left out, the rest is added
@@ -69,7 +70,31 @@ Focus assist (`ls_focus`, `Focus.java`): measures each JPEG of the live view. Fo
 taken; the size is the middle one of their half-flux diameters (twice the mean distance of the light from its centre). For a scene it is
 the mean square of the gradients above the noise in the middle half of the picture, over its brightness.
 
-It uses about 20 MB of memory, and falls back to 8×8 binning when there is less.
+Colour noise (0.12): a stack made on the camera (43 frames of 15 s at ISO 3200) was made again from the same RAW files. Four causes were found that no number of
+frames removes.
+
+* Within a binned pixel the middle of the red pixels and that of the blue ones lie half a pixel of the sensor to opposite sides of the green ones' (0.125 of a 4×4
+  pixel). Stars get a red and a blue edge, and the Milky Way looks like grains of colour. On real stars 0.07 to 0.12 was measured. `centre` reads both
+  between two blocks, where the middle is
+* The colour of the dark sky came from a map of 4×4 means, in which a bright star coloured a square of 12 pixels around it. Stars are left out of the map now,
+  and it is interpolated (`build_chroma`)
+* At the edge of a burnt-out star only the green pixels are saturated, and binned the sum is pink. Where the green ones between them saturate, red and blue stop
+  at what matches it (`toneCut`)
+* Android's JPEG writer worked from 5 and 6 bits a colour and halved the resolution of colour. `jni/jpeg.c` writes 8 bits, 4:4:4, in the size and quality of libjpeg
+
+Besides, a star takes its colour from the 3×3 pixels around, in proportion to its brightness (`P_COLOUR` 2 and up). On the same files the blotches of colour
+(standard deviation of Cb and Cr) went down 2.8 times in one frame and 1.7 times in 24, with the detail in brightness unchanged. `tests/colour.py` checks the
+middles and the colour around burnt-out white stars.
+
+Films (`Movie.java`): QuickTime, Photo-JPEG. Room for the index of 9000 pictures is kept at the beginning, and it is rewritten every 10 pictures. The camera's
+pictures are copied out of the ARW files as they are, without decoding.
+
+INDI (`Indi.java`): server and driver in one, with the property names of the INDI library's CCD class. A FITS file does not fit into the memory Java has, so `ls_send_*`
+makes base64 while it reads the RAW file, and sends it in pieces of 48 KB. **`oneBLOB` must not have the attribute `enclen`**: clients built with the INDI library
+1.9.9 then take the picture for twice as long, and KStars drops it (indiserver leaves it out as well). For ASCOM, Alpaca (HTTP) on top of the same `Body` would be the
+short way.
+
+It uses about 20 MB of memory at 4×4 and 70 MB at 2×2, and goes one step coarser when there is less.
 
 Live stack view has these in place of steps 1 and 2; the rest is the same, without the colour matrix, as the pictures are sRGB already:
 
@@ -96,10 +121,12 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
 * `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
   nebula's brightness are compared with the truth (run by `run.sh`)
+* `tests/colour.py`: white stars in a simulated RAW file: the middles of red and blue, and the colour around burnt-out ones (run by `run.sh`)
+* `tests/send_check.py`: FITS and RAW as sent to a computer, pixel by pixel against LibRaw (run by `run.sh`)
 * `tests/focus.py`: simulated stars and a page, from blurred to sharp and back: the focus numbers must be best where the picture is
   sharpest (run by `run.sh`)
 * `tests/app.sh`: runs the app on stand-ins for Android and Sony's API (`tests/fake`), including failed shots, a new folder, darks,
-  saving, the three modes, Wi-Fi (the page is really fetched over HTTP), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
+  saving, the five modes, Wi-Fi (the page is really fetched over HTTP), INDI (over a real connection), films (looked at by `tests/film_check.py`), HDMI coming and going, the saved pictures and putting settings back. Screens are written to `out/screen_*.png`
 
 GitHub Actions does all of this, from setting up to testing, on Linux, an Apple silicon Mac and an Intel Mac.
 
@@ -157,6 +184,10 @@ written to `LOG.TXT`.
   dark for each shot). Besides, a new picture for a slider had to queue behind the frames that waited. 0.10 takes no short shots while it is
   open (`resting`) and also draws between frames (`attend`)
 
-Not known yet: what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
+* With 0.11, 43 of 563 pictures of the sky on the card were stacked (15 s, ISO 3200; then stopped). 24 to 72 of 80 stars were matched although the field turned, and the
+  noise was measured at 1/8.5 (1/6.6 from the number alone; the interpolation of the alignment probably takes some too). Per frame 2.1 s to load, 1.05 s to align and add, 0.1 s to draw.
+  The histogram's key, newer pictures on the Wi-Fi page and changing modes worked as well
+
+Not known yet: INDI and time lapse on the camera, time and memory at 2×2, what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

@@ -11,7 +11,7 @@ static jsize JNICALL al(JNIEnv *e, jarray a) { return ((int *)a)[0]; }
 static void JNICALL gi(JNIEnv *e, jintArray a, jsize o, jsize n, jint *b) { memcpy(b, (int *)a + 1 + o, n * 4); }
 static void JNICALL si(JNIEnv *e, jintArray a, jsize o, jsize n, const jint *b) { memcpy((int *)a + 1 + o, b, n * 4); }
 static void *JNICALL da(JNIEnv *e, jobject b) { return b; }
-static jlong JNICALL dc(JNIEnv *e, jobject b) { return 1 << 30; }
+static int t_cap = 1 << 30; static jlong JNICALL dc(JNIEnv *e, jobject b) { return t_cap; }
 static void *lib; static void *sym(const char *n) { char b[128]; sprintf(b, "Java_com_junkski_livestack_Native_%s", n); void *p = dlsym(lib, b); if (!p) { puts(dlerror()); exit(1); } return p; }
 #define J(n, r, ...) ((r (*)(JNIEnv *, jclass, ##__VA_ARGS__))sym(#n))
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
@@ -22,9 +22,9 @@ int main(int c, char **v) {
     t.GetIntArrayRegion = gi; t.SetIntArrayRegion = si; t.GetDirectBufferAddress = da; t.GetDirectBufferCapacity = dc; JNIEnv env = &t, *e = &env;
     lib = dlopen(v[1], RTLD_NOW); if (!lib) { puts(dlerror()); return 1; }
     if (!strcmp(v[2], "files")) {           /* harness lib files flags out.ppm w h "stretch black ..." a.ARW b.ARW ...: real files */
-        int P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 }, inf[32] = { 31 }, w = atoi(v[5]), h = atoi(v[6]), H[513] = { 512 }; char *q = v[7];
-        for (int i = 1; i <= 18 && *q; i++) { P[i] = strtol(q, &q, 10); while (*q == ' ') q++; }
-        unsigned short *fb = malloc(2000 * 1200 * 2); J(init, jint, jint)(e, 0, 4);
+        int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }, inf[32] = { 31 }, w = atoi(v[5]), h = atoi(v[6]), H[513] = { 512 }; char *q = v[7];
+        for (int i = 1; i <= 19 && *q; i++) { P[i] = strtol(q, &q, 10); while (*q == ' ') q++; }
+        unsigned short *fb = malloc(2200 * 1500 * 2); J(init, jint, jint)(e, 0, getenv("BIN") ? atoi(getenv("BIN")) : 4);
         for (int i = 8; i < c; i++) { int r = J(load, jint, jstring, jint)(e, 0, (jstring)v[i], 0), s = J(stack, jint, jint)(e, 0, atoi(v[3])); J(info, void, jintArray)(e, 0, (jintArray)inf);
             printf("%s load %d stack %d n %d stars %d match %d fwhm %.1f d %.1f,%.1f rot %.3f bg %d sig %.1f hot %d noise 1/%.1f\n", v[i], r, s, inf[1], inf[3], inf[4], inf[5] / 10., inf[6] / 10., inf[7] / 10., inf[8] / 1000., inf[9], inf[10] / 10., inf[14], inf[20] / 10.); }
         if (getenv("DRAFT")) { P[17] = 1; for (int i = 0; i < 2; i++) { double a = now(); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0); printf("draft %.0f ms\n", now() - a); } ppm("out/draft.ppm", fb, 640, 480); P[17] = 0;
@@ -32,9 +32,17 @@ int main(int c, char **v) {
         if (!w) { w = inf[11]; h = inf[12]; P[8] = 1; }
         printf("render %d\n", J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, w, h, (jintArray)P, 0)); ppm(v[4], fb, w, h);
         J(histogram, void, jintArray)(e, 0, (jintArray)H); for (int k = 0; k < 4; k++) { for (int i = 0; i < 128; i++) printf("%d ", H[1 + k * 128 + i]); puts(""); }
+        if (getenv("JPEG")) { double a = now(); printf("jpeg %d", J(jpeg, jint, jstring, jobject, jint, jint, jint, jint, jintArray)(e, 0, (jstring)getenv("JPEG"), 0, inf[11], inf[12], 95, 0, (jintArray)P)); printf(" in %.0f ms\n", now() - a);
+            unsigned char *m = malloc(1500000); int n = J(jpeg, jint, jstring, jobject, jint, jint, jint, jint, jintArray)(e, 0, 0, (jobject)m, inf[11] / 2, inf[12] / 2, 88, 1, (jintArray)P); printf("half %d\n", n); char q[300]; sprintf(q, "%s.half.jpg", getenv("JPEG")); FILE *f = fopen(q, "wb"); if (n > 0) fwrite(m, 1, n, f); fclose(f); free(m); }
         printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/files.fit", 0, 0)); J(free, void)(e, 0); free(fb); return 0; }
+    if (!strcmp(v[2], "send")) {            /* harness lib send a.ARW bin x y w h out.txt cap: what a computer gets */
+        int bin = atoi(v[4]), cap = atoi(v[10]), o[3] = { 2 }; unsigned char *b = malloc(cap > 2880 ? cap : 2880); J(init, jint, jint)(e, 0, bin > 1 ? bin : 4);
+        int rs_ = J(rawSize, jint, jstring, jintArray)(e, 0, (jstring)v[3], (jintArray)o); printf("size %d %d %d\n", rs_, o[1], o[2]);
+        if (bin > 1) printf("load %d\n", J(load, jint, jstring, jint)(e, 0, (jstring)v[3], 0));
+        memset(b, 'H', 2880); int n = J(sendBegin, jint, jstring, jint, jint, jint, jint, jint, jobject, jint)(e, 0, (jstring)v[3], bin, atoi(v[5]), atoi(v[6]), atoi(v[7]), atoi(v[8]), (jobject)b, 2880), r, t = 0; printf("begin %d\n", n);
+        t_cap = cap; FILE *f = fopen(v[9], "wb"); double a = now(); while ((r = J(sendNext, jint, jobject)(e, 0, (jobject)b)) > 0) { fwrite(b, 1, r, f); t += r; } fclose(f); printf("sent %d end %d in %.0f ms\n", t, r, now() - a); J(sendEnd, void)(e, 0); J(free, void)(e, 0); free(b); return 0; }
     if (!strcmp(v[2], "live")) {            /* harness lib live dir groups per flags: w x h RGBA pictures, `per` of them averaged into each frame */
-        int g = atoi(v[4]), per = atoi(v[5]), fl = atoi(v[6]), w = 640, h = 424, inf[32] = { 31 }, P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 }; char q[300];
+        int g = atoi(v[4]), per = atoi(v[5]), fl = atoi(v[6]), w = 640, h = 424, inf[32] = { 31 }, P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }; char q[300];
         unsigned char *px = malloc(w * h * 4); unsigned short *fb = malloc(640 * 480 * 2); J(init, jint, jint)(e, 0, 4);
         printf("end without pictures %d\n", J(liveEnd, jint)(e, 0));
         for (int i = 0; i < g; i++) { double a = now(); int r = 0; for (int k = 0; k < per; k++) { sprintf(q, "%s/%03d.rgba", v[3], i * per + k); FILE *f = fopen(q, "rb"); if (!f) { puts(q); return 1; } if (fread(px, 4, w * h, f) != w * h) return 1; fclose(f);
@@ -46,7 +54,7 @@ int main(int c, char **v) {
         ppm("out/live.ppm", fb, 640, 480); printf("fits %d\n", J(saveFits, jint, jstring, jint, jint)(e, 0, (jstring)"out/live.fit", 1000, 12800));
         J(free, void)(e, 0); free(fb); free(px); return 0; }
     if (!strcmp(v[2], "mix")) {             /* harness lib mix simdir livedir rounds: from RAWs to the live view and back, as when the mode is changed */
-        int P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 }, o[6] = { 5 }, H[513] = { 512 }, w = 640, h = 424, bad = 0; char q[300]; unsigned char *px = malloc(w * h * 4); unsigned short *fb = malloc(640 * 480 * 2); J(init, jint, jint)(e, 0, 4);
+        int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }, o[6] = { 5 }, H[513] = { 512 }, w = 640, h = 424, bad = 0; char q[300]; unsigned char *px = malloc(w * h * 4); unsigned short *fb = malloc(640 * 480 * 2); J(init, jint, jint)(e, 0, 4);
         for (int k = 0; k < atoi(v[5]); k++) {
             J(reset, void)(e, 0); J(darkClear, void)(e, 0);
             for (int i = 1; i <= 3; i++) { sprintf(q, "%s/DSC%05d.ARW", v[3], i); if (J(load, jint, jstring, jint)(e, 0, (jstring)q, 0)) bad++; J(stack, jint, jint)(e, 0, 5); P[17] = i & 1; if (J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)fb, 640, 480, (jintArray)P, 0)) bad++; }
@@ -64,7 +72,7 @@ int main(int c, char **v) {
             printf("focus %d stars %d size %.2f at %d,%d sharp %d | %.1f ms\n", r, o[1], o[2] / 100., o[3], o[4], o[5], (now() - a) / atoi(v[5])); }
         J(free, void)(e, 0); free(px); return 0; }
     int n = atoi(v[3]), fast = atoi(v[4]), bin = atoi(v[5]); char p[300]; int info[32] = { 31 }; unsigned short *fb = malloc(2000 * 1000 * 2);
-    if (getenv("CRASH")) { J(crashFile, void, jstring)(e, 0, (jstring)getenv("CRASH")); int P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 }; J(init, jint, jint)(e, 0, 4); sprintf(p, "%s/DSC00001.ARW", v[2]);
+    if (getenv("CRASH")) { J(crashFile, void, jstring)(e, 0, (jstring)getenv("CRASH")); int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 }; J(init, jint, jint)(e, 0, 4); sprintf(p, "%s/DSC00001.ARW", v[2]);
         J(load, jint, jstring, jint)(e, 0, (jstring)p, 0); J(stack, jint, jint)(e, 0, 1); J(render, jint, jobject, jint, jint, jintArray, jint)(e, 0, (jobject)16, 640, 480, (jintArray)P, 0); return 0; }
     printf("init %d\n", J(init, jint, jint)(e, 0, bin));
     if (n > 0) { /* dark */
@@ -72,7 +80,7 @@ int main(int c, char **v) {
         J(darkBegin, jint)(e, 0); for (int i = 1; i <= 3; i++) { sprintf(p, "%s/DARK%04d.ARW", v[2], i); int r = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast), a = J(darkAdd, jint)(e, 0); printf("dark %d %d\n", r, a); }
         printf("darkEnd %d\n", J(darkEnd, jint)(e, 0)); sprintf(p, "%s/DARK.DAT", v[2]); printf("save %d\n", J(darkSave, jint, jstring, jint)(e, 0, (jstring)p, 42));
         J(darkClear, void)(e, 0); int wr = J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 7), ri = J(darkLoad, jint, jstring, jint)(e, 0, (jstring)p, 42); printf("reload wrong tag %d, right tag %d\n", wr, ri); }
-    int P[19] = { 18, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100 };
+    int P[20] = { 19, 6, 5, 4, 100, 100, 2, 0, 0, 512, 512, 0, 0, 0, 0, 50, 100, 0, 0, 2 };
     for (int i = 1; i <= n; i++) { sprintf(p, "%s/DSC%05d.ARW", v[2], i); if (i == n - 1 && getenv("SNAP")) ppm("out/view_preflip.ppm", fb, 640, 480);
         if (i == n && n > 10) sprintf(p, "%s/CLOUD001.ARW", v[2]);
         double a = now(); int r = J(load, jint, jstring, jint)(e, 0, (jstring)p, fast); double b = now(); int s = J(stack, jint, jint)(e, 0, 1); double d = now();
