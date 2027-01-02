@@ -602,11 +602,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private final Runnable aim = new Runnable() { public void run() {
         h.removeCallbacks(this);
         if (!shooting || indi == null || cam == null) return;
-        if (!free()) { h.postDelayed(this, 100); return; }
+        if (!free() || !cam.speedSettled()) { h.postDelayed(this, 50); return; }
         int off = cam.thirdsTo(wanted);
-        if (off != 0 && tries++ < 14 && !(Math.abs(off) == 1 && towards == -off)) {
+        if (off != 0 && tries++ < 8 && !(Math.abs(off) == 1 && towards == -off)) {
             towards = Math.abs(off) == 1 ? off : 0;
-            h.postDelayed(this, 250 + 30 * cam.lengthen(off));
+            cam.lengthen(off);
+            h.postDelayed(this, 50);
             return;
         }
         if (off != 0) Card.log("indi: " + wanted + " s, the camera has " + cam.shutterText());

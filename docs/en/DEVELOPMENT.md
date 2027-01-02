@@ -188,6 +188,8 @@ written to `LOG.TXT`.
   noise was measured at 1/8.5 (1/6.6 from the number alone; the interpolation of the alignment probably takes some too). Per frame 2.1 s to load, 1.05 s to align and add, 0.1 s to draw.
   The histogram's key, newer pictures on the Wi-Fi page and changing modes worked as well
 
+* In 0.11, leaving the choice of pictures quickly could end the app (found by the tests on a slow Mac, not reported from a camera). Put right in 0.12
+
 Not known yet: INDI and time lapse on the camera, time and memory at 2×2, what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

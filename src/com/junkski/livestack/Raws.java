@@ -16,7 +16,7 @@ final class Raws {
     private final Handler ui = new Handler();
     private final Listener listener;
     private HandlerThread thread;
-    private Handler work;
+    private volatile Handler work;
     private volatile List<File> files;
     private volatile int wanted;
 
@@ -86,7 +86,8 @@ final class Raws {
         final File f = files.get(i);
         final Shot s = Shot.read(f);
         put(decode(f, s.thumbAt, s.thumbSize, 1), s, i, w);
-        work.postDelayed(new Runnable() { public void run() {  // the large one once the keys rest
+        final Handler h = work;                                // null when the viewer was closed meanwhile
+        if (h != null) h.postDelayed(new Runnable() { public void run() {  // the large one once the keys rest
             if (w == wanted && s.previewSize > 0) put(decode(f, s.previewAt, s.previewSize, 2), s, i, w);
         } }, 300);
     }

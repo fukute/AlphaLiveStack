@@ -179,6 +179,8 @@ final class Cam {
                     if (turned != 0 && longer != 0) up = Integer.signum(longer) * turned;
                     n = i.currentShutterSpeed_n;
                     d = i.currentShutterSpeed_d;
+                    owed--;
+                    speedAt = SystemClock.uptimeMillis();
                     events.onExposureChanged();
                 }
             });
@@ -238,17 +240,23 @@ final class Cam {
     /** the release of the shutter button; the camera keeps shooting-state until it hears it */
     void endShot() { if (ex != null) try { ex.cancelTakePicture(); } catch (Throwable t) { Card.log("camera: cancelTakePicture: " + t); } }
 
+    private volatile int owed;             // steps ordered by lengthen() the camera has not told of
+    private volatile long speedAt;
     private volatile int ordered, up;      // the last step asked for; which way makes the exposure longer, 0 until one has been seen
 
     /** so many thirds of a stop from the speed there is to this one; positive: longer */
     int thirdsTo(float seconds) { return n <= 0 || d <= 0 ? 0 : (int) Math.round(3 * Math.log(seconds * d / n) / Math.log(2)); }
 
     /** towards a longer exposure or a shorter one; only a try of one step while it is not known which way is which */
-    int lengthen(int thirds) {
+    void lengthen(int thirds) {
         int k = up == 0 ? 1 : Math.abs(thirds), way = Integer.signum(thirds) * (up == 0 ? 1 : up);
+        owed = k;
+        speedAt = SystemClock.uptimeMillis();
         for (int i = 0; i < k; i++) stepShutter(way);
-        return k;
     }
+
+    /** the speed it tells is the one it will shoot with: all steps are made, or it has said nothing for a while */
+    boolean speedSettled() { return SystemClock.uptimeMillis() - speedAt > (owed <= 0 ? 100 : 1000); }
 
     void stepShutter(int dir) {
         ordered = dir;
