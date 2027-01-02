@@ -36,7 +36,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             M_SHUTTER = 20, M_ISO = 21, M_APERTURE = 22, M_INTERVAL = 23, M_AREA = 24, M_FORMAT = 25, M_SILENT = 26, M_WIDTH = 27, M_SLOW = 28, M_DARK = 29, M_KEEP = 30, M_WB = 31, M_KELVIN = 32,
             M_STRETCH = 40, M_BLACK = 41, M_SAT = 42, M_RED = 43, M_BLUE = 44, M_BG = 45, M_NR = 46, M_CLIP = 47, M_ALIGN = 48, M_FAST = 49, M_HOLD = 51, M_COLOUR = 52,
             M_NIGHT = 60, M_SCREEN = 62, M_LANGUAGE = 63, M_KEY = 64,
-            M_WEB = 80, M_NET = 81, M_GUIDE = 82, M_SIZE = 90;
+            M_WEB = 80, M_NET = 81, M_GUIDE = 82, M_SIZE = 90, M_VERSION = 69;
     /** the page that is open: the row that leads to it, or -1 for the main one */
     private int page = -1;
 
@@ -843,6 +843,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             a.row(M_SCREEN, "screen", screen == null ? "" : screen.name());
             a.row(M_KEY, "levelskey", learning ? "?" : keyName(levelsKey));
             l.add(new Osd.Row(M_LANGUAGE, "言語 / Language", Text.chosenName()));
+            l.add(new Osd.Row(M_VERSION, "AlphaLiveStack", version()));
         } else {
             a.row(M_MODE, "mode", Text.get("mode." + mode));
             a.row(M_START, mode == LAPSE ? "film" : mode == REMOTE ? "indi" : "stack", Text.get(busy() ? "menu.stop" : state == STACK && (mode == SHOTS || mode == VIEW) ? "menu.resume" : "menu.start"));
@@ -862,7 +863,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 a.row(M_KIND, "kind", Text.get("menu.kind." + kind));
                 a.row(M_FPS, "fps", Text.get("menu.fps.n", FPS[fps]));
             }
-            if (drawn()) a.row(M_SIZE, "size", mode == VIEW ? Text.get("menu.size.live." + liveBin) : Text.get("menu.size." + bin, size(bin)));
+            a.row(M_SIZE, "size", mode == REMOTE ? Text.get("menu.size.indi") : !drawn() ? Text.get("menu.size.film") : mode == VIEW ? Text.get("menu.size.live." + liveBin) : Text.get("menu.size." + bin, size(bin)));
             if (!files()) a.row(M_SHOOT, "shoot", open);
             if (mode != REMOTE && (mode != LAPSE || kind != Engine.FILM_CAMERA)) {
                 a.row(M_PICTURE, "picture", open);
@@ -1005,7 +1006,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             case M_SLOW: slow = !slow; tune(); refresh(); return;
             case M_SCREEN: if (screen != null) screen.next(d); refresh(); return;
             case M_FAST: fast = !fast; engine.setOptions(fast, clip, align); refresh(); return;
+            case M_VERSION: return;
             case M_SIZE:
+                if (!drawn()) { message(Text.get(mode == REMOTE ? "msg.size.indi" : "msg.size.film")); return; }      // where there is nothing to choose, say who does
                 if (state != LIVE) { message(Text.get("msg.finishstack")); return; }
                 if (mode == VIEW) { liveBin = 3 - liveBin; engine.setLiveBinning(liveBin); }
                 else {

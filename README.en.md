@@ -200,6 +200,7 @@ Picture, decides:
 ### Picture size
 
 Picture size, on the first page of the menu, is how large the stack is. Choose it before a stack begins.
+A time lapse of the camera's own pictures and INDI do not use it.
 
 | Picture size | Pixels | Made one | Memory | Good for |
 |---|---|---|---|---|
