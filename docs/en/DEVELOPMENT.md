@@ -44,6 +44,8 @@ No Java needs changing.
 
 * `%d` and `%s` stand for numbers and words: keep their kinds and order as in `en.txt`. `%%` is a percent sign
 * A missing text is shown in English
+* The keyboard for names is made of texts, too: `keys.0` is the list of names (27 of them with `|` between, up to 24 characters each, shown in three
+  columns), `keys.1` to `keys.3` are characters, rows with a space between (an ideographic space, U+3000, leaves a place empty). Change them to suit the language
 * `tests/app.sh` checks every language for missing or unknown texts, the order of the `%` places, characters the font lacks,
   and lines that overlap or leave the screen. It writes the screens to `out/screen_menu_<language>.png` and so on
 * The font is VL Gothic cut down to the characters in use. Latin letters, accented ones included, are in it. After using new
@@ -221,6 +223,10 @@ written to `LOG.TXT`.
   (`Screen.light`) tries `DisplayManager.setOSDOutput` and `controlGraphicsOutputAll`
 * For the first shot of a row, and only for that, the camera says 0.2 to 0.3 s after the order that the shutter has closed (`onShutter 0`). Until 0.13 that was taken for the end of the exposure, and with 10 s the
   next shot was ordered before it. 0.14 ignores what comes before 3/4 of the exposure time (`Cam.listen`). It may also be why the app was closed after 1.1 s (above)
+
+Saved settings (0.15, `Sets.java`, `Typing.java`, and `present`, `load` and `reach` in `MainActivity`) are text in the app's `SharedPreferences`, a line for each. The app orders the shutter speed and
+the aperture one step up or down at a time, so it watches the values the camera tells and goes towards the wanted one (`Cam.Ladder`, as for shots over INDI). Which order makes a value larger is seen from
+the first step. When nothing moves or the value is out of reach it stops, and the screen tells what could not be set. Silent shooting and RAW alone are not in a set, as the app turns them off after a restart during a shot
 
 Not known yet: a program connected over INDI, where the time goes at 2×2 (`frame` lines; once for each version the speed of memory and arithmetic goes into a `speed` line), whether Screen in a shot does anything
 (`screen: light` lines), what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also

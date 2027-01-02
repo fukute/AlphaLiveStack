@@ -28,6 +28,7 @@ No computer or phone is needed while shooting.
 | Processing | Light-pollution gradient, automatic stretch, saturation, red, blue, noise reduction, colour noise reduction, hot pixels, dark subtraction |
 | Picture size | 2144×1424, 1072×712 or 536×356 ([picture size](#picture-size)) |
 | Exposure | Shutter speed, ISO, aperture and white balance from the menu; changed while stacking, they start the stack anew |
+| Saved settings | Keeps up to 50 sets of exposure and picture settings under names like "M42 Orion", one for each thing to shoot ([saved settings](#saved-settings)) |
 | Focus assist | Keeps measuring the size of the stars (or the sharpness of a scene): number, percentage of the best so far, a line of the last 20 seconds and the star enlarged |
 | Levels | View gain, low (black), middle and high (white) on sliders under a histogram (RGB, overall brightness, R, G or B) |
 | Display | Whole picture, 1:1, 2:1; red night display; star count, star size, drift, rotation and how much noise has gone, as measured |
@@ -134,6 +135,29 @@ whose aperture the camera controls.
 White balance is one of the camera's kinds or a colour temperature (2500–9900 K in steps of 100). The camera's own setting is put back
 when the app closes, and the app's choice returns with the app. In Live stack it does not touch the stack of RAW data, which goes on;
 the colours change with the next shot. In Live stack view the pictures themselves change colour, so the stack begins anew.
+
+### Saved settings
+
+Exposure and picture settings can be kept under a name, one set for each thing you shoot, and used again later (up to 50 of them. They are kept
+in the camera, not on the card, so another or a formatted card does not matter. Removing the app removes them).
+
+To save:
+
+1. Set the exposure, the picture and the levels for the object (this works while stacking, too)
+2. Menu → Saved settings → Save these settings
+3. Choose a name or type one. The first page has names to choose with Centre. C1 or the front dial changes to ABC, digits and accented letters
+4. The shutter button or Save on the screen ends it. Trash deletes a character, MENU cancels
+
+To use them: choose one under Saved settings. Its page shows what is in it; press Use them. A stack that is growing is saved and ended first.
+The name is then at the top of the standby screen, with "*" after it once you have changed something. The same page replaces the set by the current settings,
+renames or deletes it (replacing and deleting want a second press).
+
+| Kept | Not kept |
+|---|---|
+| Mode, shutter speed, ISO, aperture, white balance, pause between shots, sensor area, picture size, picture settings, view gain and levels, time-lapse settings | File format, silent shooting, red night display, settings of the screen, the Wi-Fi and the language, focus |
+
+* The aperture is set only on lenses whose aperture the camera controls. The screen tells what could not be set
+* In the modes that stack pictures from the card, the mode stays and the picture settings change
 
 ### The screen during and between exposures
 

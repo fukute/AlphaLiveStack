@@ -47,6 +47,8 @@ final class Osd extends View {
     /** of the histogram: the three colours, the brightness, or one colour */
     static final int RGB = 0, LIGHT = 1, RED = 2;
     int channel;
+    /** a name being typed, or null */
+    Typing typing;
     /** the focus meter over the live view, or null, and what it looks at, enlarged */
     Focus focus;
     Bitmap spot;
@@ -108,14 +110,14 @@ final class Osd extends View {
         }
         c.save();
         c.scale(w / 640f, h / 480f);
-        if (showText || menu != null || sliders != null) {
+        if (showText || menu != null || sliders != null || typing != null) {
             fill.setColor(0xb0000000);
             c.drawRect(0, 0, 640, 27, fill);
             c.drawRect(0, 453, 640, 480, fill);
             say(c, top, 10, 20, fit(top, 17, 618), Color.WHITE, Paint.Align.LEFT);
             text.setTextSize(15);
             say(c, bottom, 10, 473, fit(bottom, 17, 608 - text.measureText(hint)), quality == 2 ? 0xffff9060 : quality == 1 ? 0xffa0e0a0 : Color.WHITE, Paint.Align.LEFT);
-            say(c, hint, 630, 473, 15, 0xffb0b0b0, Paint.Align.RIGHT);
+            say(c, hint, 630, 473, fit(hint, 15, 620), 0xffb0b0b0, Paint.Align.RIGHT);
             if (progress >= 0) {
                 fill.setColor(ink(0xff60a0ff));
                 c.drawRect(0, 27, 640 * Math.min(1, progress), 30, fill);
@@ -126,12 +128,13 @@ final class Osd extends View {
         if (centre.length() > 0 && menu == null && sliders == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
         if (cardTitle != null && menu == null) drawCard(c);
         if (menu != null) drawMenu(c);
+        if (typing != null) drawTyping(c);
         if (message.length() > 0) {
-            int up = menu != null ? 24 : sliders != null || focus != null ? 82 : 0;
+            int up = typing != null ? 374 : menu != null ? 24 : sliders != null || focus != null ? 82 : 0;
             float size = fit(message, 19, 606), tw;
             text.setTextSize(size);
             tw = text.measureText(message);
-            fill.setColor(menu == null ? 0xd0000000 : 0xff000000);
+            fill.setColor(menu == null && typing == null ? 0xd0000000 : 0xff000000);
             c.drawRect(320 - tw / 2 - 14, 402 - up, 320 + tw / 2 + 14, 436 - up, fill);
             say(c, message, 320, 426 - up, size, 0xffffe080, Paint.Align.CENTER);
         }
@@ -246,6 +249,36 @@ final class Osd extends View {
         }
     }
 
+    private void drawTyping(Canvas c) {
+        final String[][] k = typing.keys;
+        final int rows = k.length, cols = k[0].length, top = 106, high = Math.min(50, 296 / rows), wide = 608 / cols;
+        final float size = typing.page == 0 ? 16 : 22;
+        fill.setColor(0xff000000);
+        c.drawRect(0, 28, 640, 453, fill);
+        say(c, Text.get(typing.of < 0 ? "keys.title" : "keys.rename"), 18, 52, 17, 0xff90c0ff, Paint.Align.LEFT);
+        say(c, typing.text.length() + " / " + Typing.MOST, 622, 52, 15, 0xffb0b0b0, Paint.Align.RIGHT);
+        fill.setColor(night ? 0xff300c0c : 0xff202830);
+        c.drawRect(16, 60, 624, 96, fill);
+        String s = typing.text.toString();
+        float fits = fit(s, 23, 584), end;
+        say(c, s, 24, 86, fits, Color.WHITE, Paint.Align.LEFT);
+        text.setTextSize(fits);
+        end = 26 + text.measureText(s);
+        fill.setColor(ink(0xffffe080));
+        c.drawRect(end, 66, end + 2, 90, fill);
+        for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) if (k[j][i].length() > 0)
+            cell(c, k[j][i], 16 + i * wide, top + j * high, wide, high, size, j == typing.row && i == typing.col, 0xff101418);
+        String[] b = { Text.get("keys.space"), Text.get("keys.erase"), Text.get("keys.name." + (typing.page + 1) % Typing.PAGES), Text.get("keys.done") };
+        for (int i = 0; i < b.length; i++) cell(c, b[i], 16 + i * 152, 412, 152, 36, 17, typing.row == rows && i == typing.col, 0xff283440);
+    }
+
+    private void cell(Canvas c, String s, int x, int y, int w, int h, float size, boolean on, int back) {
+        fill.setColor(on ? night ? 0xff702020 : 0xff2f68b8 : night ? 0xff200808 : back);
+        c.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, fill);
+        size = fit(s, size, w - 10);
+        say(c, s, x + w / 2, y + h / 2 + size * .36f, size, on ? 0xffffe080 : Color.WHITE, Paint.Align.CENTER);
+    }
+
     private void drawMenu(Canvas c) {
         int top = menuTitle.length() > 0 ? 1 : 0, rowH = 25, rows = 15 - top, first = Math.max(0, Math.min(menuAt - rows / 2, menu.length - rows)), x = 296;
         fill.setColor(0xd0000000);
@@ -254,9 +287,11 @@ final class Osd extends View {
         for (int i = first; i < menu.length && i < first + rows; i++) {
             int y = 36 + (i - first + top) * rowH + 18;
             if (i == menuAt) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(x, y - 19, 640, y + 6, fill); }
-            say(c, menu[i].name, x + 12, y, 17, Color.WHITE, Paint.Align.LEFT);
             String v = menu[i].value;
-            say(c, i == menuAt && v.length() > 0 && !v.startsWith("[") ? "< " + v + " >" : v, 628, y, 17, 0xffffe080, Paint.Align.RIGHT);
+            if (i == menuAt && v.length() > 0 && !v.startsWith("[") && !MainActivity.onlyTells(menu[i].id)) v = "< " + v + " >";
+            text.setTextSize(17);
+            say(c, menu[i].name, x + 12, y, fit(menu[i].name, 17, v.length() == 0 ? 320 : 312 - text.measureText(v)), Color.WHITE, Paint.Align.LEFT);
+            say(c, v, 628, y, 17, 0xffffe080, Paint.Align.RIGHT);
         }
         say(c, Text.get("menu.help"), 628, 440, fit(Text.get("menu.help"), 14, 320), 0xffb0b0b0, Paint.Align.RIGHT);
     }

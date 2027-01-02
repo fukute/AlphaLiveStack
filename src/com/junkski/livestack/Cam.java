@@ -188,19 +188,22 @@ final class Cam {
         try {
             ex.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
                 public void onShutterSpeedChange(CameraEx.ShutterSpeedInfo i, CameraEx c) {
-                    int turned = ordered, longer = i.currentShutterSpeed_d > 0 && d > 0 ? Float.compare((float) i.currentShutterSpeed_n / i.currentShutterSpeed_d, (float) n / d) : 0;
-                    if (turned != 0 && longer != 0) up = Integer.signum(longer) * turned;
+                    int longer = i.currentShutterSpeed_d > 0 && d > 0 ? Float.compare((float) i.currentShutterSpeed_n / i.currentShutterSpeed_d, (float) n / d) : 0;
                     n = i.currentShutterSpeed_n;
                     d = i.currentShutterSpeed_d;
-                    owed--;
-                    speedAt = SystemClock.uptimeMillis();
+                    speed.told(Integer.signum(longer));
                     events.onExposureChanged();
                 }
             });
         } catch (Throwable t) { Card.log("camera: speed listener: " + t); }
         try {
             ex.setApertureChangeListener(new CameraEx.ApertureChangeListener() {
-                public void onApertureChange(CameraEx.ApertureInfo i, CameraEx c) { aperture = Math.max(0, i.currentAperture); events.onExposureChanged(); }
+                public void onApertureChange(CameraEx.ApertureInfo i, CameraEx c) {
+                    int was = aperture;
+                    aperture = Math.max(0, i.currentAperture);
+                    iris.told(was > 0 && aperture > 0 ? Integer.signum(aperture - was) : 0);
+                    events.onExposureChanged();
+                }
             });
         } catch (Throwable t) { Card.log("camera: aperture listener: " + t); }
         try {
@@ -258,30 +261,51 @@ final class Cam {
     /** the release of the shutter button; the camera keeps shooting-state until it hears it */
     void endShot() { if (ex != null) try { ex.cancelTakePicture(); } catch (Throwable t) { Card.log("camera: cancelTakePicture: " + t); } }
 
-    private volatile int owed;             // steps ordered by lengthen() the camera has not told of
-    private volatile long speedAt;
-    private volatile int ordered, up;      // the last step asked for; which way makes the exposure longer, 0 until one has been seen
+    /** The camera takes orders for one step this way or that, and tells its new value a little later. Which way makes it larger is seen from the
+     * first step there is */
+    private static final class Ladder {
+        private volatile int owed, ordered, up, guess = 1;      // steps the camera has not told of; the last one asked for; which way makes it larger, 0 until one has been seen
+        private volatile long at;
+
+        void told(int larger) {
+            if (ordered != 0 && larger != 0) up = larger * ordered;
+            owed--;
+            at = SystemClock.uptimeMillis();
+        }
+
+        /** the steps to ask for to get so many up or down; only a try of one while it is not known which way is which */
+        int towards(int steps) {
+            int k = up == 0 ? 1 : Math.abs(steps), way = Integer.signum(steps) * (up == 0 ? guess : up);
+            if (up == 0) guess = -guess;                       // at the end of its range one way does nothing
+            owed = k;
+            at = SystemClock.uptimeMillis();
+            return k * way;
+        }
+
+        /** the value it told is the one it will shoot with: all steps are made, or it has said nothing for a while */
+        boolean settled() { return SystemClock.uptimeMillis() - at > (owed <= 0 ? 100 : 1000); }
+    }
+    private final Ladder speed = new Ladder(), iris = new Ladder();
 
     /** so many thirds of a stop from the speed there is to this one; positive: longer */
     int thirdsTo(float seconds) { return n <= 0 || d <= 0 ? 0 : (int) Math.round(3 * Math.log(seconds * d / n) / Math.log(2)); }
 
-    /** towards a longer exposure or a shorter one; only a try of one step while it is not known which way is which */
-    void lengthen(int thirds) {
-        int k = up == 0 ? 1 : Math.abs(thirds), way = Integer.signum(thirds) * (up == 0 ? 1 : up);
-        owed = k;
-        speedAt = SystemClock.uptimeMillis();
-        for (int i = 0; i < k; i++) stepShutter(way);
-    }
+    /** towards a longer exposure or a shorter one */
+    void lengthen(int thirds) { int k = speed.towards(thirds); for (int i = 0; i < Math.abs(k); i++) stepShutter(Integer.signum(k)); }
+    boolean speedSettled() { return speed.settled(); }
 
-    /** the speed it tells is the one it will shoot with: all steps are made, or it has said nothing for a while */
-    boolean speedSettled() { return SystemClock.uptimeMillis() - speedAt > (owed <= 0 ? 100 : 1000); }
+    /** the same for the aperture, in hundredths of the f-number */
+    int stopsTo(int f) { return f <= 0 || aperture <= 0 ? 0 : (int) Math.round(6 * Math.log((double) f / aperture) / Math.log(2)); }
+    void stopDown(int thirds) { int k = iris.towards(thirds); for (int i = 0; i < Math.abs(k); i++) stepAperture(Integer.signum(k)); }
+    boolean irisSettled() { return iris.settled(); }
 
     void stepShutter(int dir) {
-        ordered = dir;
+        speed.ordered = dir;
         if (ex != null) try { if (dir > 0) ex.incrementShutterSpeed(); else ex.decrementShutterSpeed(); } catch (Throwable t) { Card.log("camera: shutter step: " + t); }
     }
 
     void stepAperture(int dir) {
+        iris.ordered = dir;
         if (ex != null) try { if (dir > 0) ex.incrementAperture(); else ex.decrementAperture(); } catch (Throwable t) { Card.log("camera: aperture step: " + t); }
     }
 
@@ -334,6 +358,9 @@ final class Cam {
     int exposureMs() { return Names.exposureMs(n, d); }
     boolean bulb() { return n == 65535; }
     boolean hasAperture() { return aperture > 0; }
+    int aperture() { return aperture; }
+    String speed() { return n + "/" + d; }
+    float seconds() { return d <= 0 ? 0 : (float) n / d; }
     String apertureText() { return Names.aperture(aperture); }
     /** to tell whether a stack would go on with the settings it began with */
     String settings() { return n + "/" + d + " " + iso + " " + aperture; }
