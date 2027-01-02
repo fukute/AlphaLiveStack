@@ -7,7 +7,8 @@
 | Place | Contents |
 |---|---|
 | `jni/core.c` | the image engine (C): ARW decoding, star detection, alignment, stacking, display processing, FITS |
-| `jni/jpeg.c` | the JPEG writer |
+| `jni/jpeg.c`, `jni/unjpeg.c` | the JPEG writer, and the reader for the live view's JPEGs |
+| `jni/threads.c` | shares work among the cores |
 | `jni/softfp.c` | floating point and division helpers (no VFP is used) |
 | `jni/crash.c` | writes `CRASH.TXT` when the native code crashes |
 | `src/` | the app on the camera (Java, Android 2.3.7). `Cam` = Sony's API, `Engine` = background work, `Osd` = screen, `MainActivity` = keys and shooting, `Movie` = films, `Indi` = the INDI device, `Diag` = records of abnormal ends |
@@ -34,7 +35,7 @@ sudo apt install openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign
 
 Neither ndk-build nor Gradle is used. Today's NDK no longer supports Android 2.3 or armeabi (without VFP), so the engine is
 compiled with clang directly and linked against a stand-in for the C library that only has the names (`jni/libcstub.c`). It
-calls nine functions.
+calls the functions listed in `tests/check_apk.py`, and no others.
 
 ## Languages
 
@@ -106,7 +107,12 @@ showing it needs no division. What is lost when a mean moves is rounded by chanc
 fought for the same lines of the small cache; each has a place of its own now (`grab`).
 
 Four cores (0.13, `threads.c`): long work is cut into groups of rows, and whoever is free takes the next (`par`). One reads the card while the other three decode the piece before
-(`load_job`). Whoever does which part, the result is the same to the last bit (`tests/run.sh` compares one, three and four, on the PC and on ARM). A JPEG has a restart marker after each
+(`load_job`).
+**Sony's Android keeps an app on one of the four cores**, CPU3 (`Application process ... cpumask=0x8` in logcat). From 0.13 to 0.15 the four threads shared that one, and with the screen and the keys too: nothing
+got faster, and the keys had to wait (0.15 on the camera: 4 MB of memory read in 53 ms by one and 68 ms by four). 0.16 moves the work to the other three with `sched_setaffinity` and leaves CPU3 to the screen and the
+keys (`ls_threads`); `engine: 4 of 4 cores` in the log tells what was allowed. After a restart during a shot it goes back to one, unless the battery was at 10% or less, which explains it (`Diag.flatBattery`).
+Besides, a picture being drawn is given up when a newer one is asked for (`ls_stop`), and while a slider moves the last background and colour map are used again.
+Whoever does which part, the result is the same to the last bit (`tests/run.sh` compares one, three and four, on the PC and on ARM). A JPEG has a restart marker after each
 row of blocks, so the rows are packed separately and then put in order. Besides, candidates for stars are compared in whole numbers, the decoder takes the places of its pixels from
 a table, and red and blue are centred two pixels at a time. Milliseconds with one core on an emulator that runs the ARM instructions, means of frames 2 to 8 of a night sky:
 
@@ -117,11 +123,23 @@ a table, and red and blue are centred two pixels at a time. Milliseconds with on
 
 On the camera 0.12 took 1.1 s to decode, 1.0 s to add and 1.2 s to display at 4×4. The times of 0.13 are not known yet; the log has them in the `frame` lines.
 
+Dark corners (0.16): nodes every 16 pixels hold a factor for each colour (4096 is 1, up to 8 times), which each row is multiplied by after decoding and dark subtraction (`even_row`).
+
+* A flat (`ls_flat_end`): the mean of eight shots around each node, against the value that only 2% are brighter than. Each colour for itself, so the colour of the light leaves no trace. It is kept as
+  `LIVESTK/FL......DAT`, named after the lens, focal length and aperture (`Names.flatTag`). Shooting (`startFlat` and `onFlat` in `MainActivity`) begins at 1/30 s and changes the speed until the bright part of green is at 25 to 70% of
+  what the sensor takes
+* Automatic (`even_out`): from the background of the first frame alone, in cells of 64 pixels. The sky is taken to be a slope times a curve that falls off from the middle. At each distance from the middle the value that 30% are brighter
+  than counts, as trees and hills are only ever darker. The curve is a sum of r², r⁴, r⁸ and r¹⁶ with no negative parts (`fall_of`): smooth enough to pass under a nebula in the middle, and rings that do not fit count for little
+
 Live stack view has these in place of steps 1 and 2; the rest is the same, without the colour matrix, as the pictures are sRGB already:
 
 1. JPEGs come from the preview of `CameraSequence` (`Live.java`). The same picture is returned again and again, so a CRC picks out new ones
-2. Android decodes them, sRGB is turned into linear light (`jni/srgb.inc`), and about 0.9 s of them, eight at most, are averaged into one frame
+2. A reader of its own (`jni/unjpeg.c`, 0.16) adds the values up in linear light before they are rounded to 8 bits, and about 0.9 s of them, eight at most, are averaged into one frame. Android's took
+   0.46 s for each (one a second was all there was time for) and cut off what is below black, which lifts the mean of a dark sky and buries faint light
 3. After 4096 additions, what is there counts half and stacking goes on
+4. The stretch has a limit (`step` in `build_lut`): the blocks of 8×8 that the rounding in the JPEGs leaves do not go away by stacking
+
+The JPEGs are 1024×576, 4:2:2, compressed as with quality 50, 31 to 55 KB each (0.15 on the camera). 0.16 first asks once for less compression, and never again if no picture comes within 3 seconds (`way 3`).
 
 Bodies may differ in the preview settings they take, so three sets are tried in turn. The values come from
 [SonyEyeFocus](https://github.com/muzsielod/SonyEyeFocus), used on the α7, and
@@ -143,6 +161,8 @@ tests/app.sh     # the whole app on a simulated camera
 * `tests/check_apk.py`: whether the APK is in a form Android 2.3.7 can load (dex version, ELF segments, relocations, imports)
 * `tests/live_view.py`: a simulated 8-bit live view with a drifting sky and a faint nebula; alignment, the drop in noise and the
   nebula's brightness are compared with the truth (run by `run.sh`)
+* `tests/even.py`: simulated RAW files of a lens that leaves a third of the light in the corners, with a shadow of dust: flats and the automatic correction against the truth (run by `run.sh`)
+* `tests/unjpeg.py`: the reader for the live view's JPEGs against Pillow, and 300 damaged files that must do no harm (run by `run.sh`)
 * `tests/colour.py`: white stars in a simulated RAW file: the middles of red and blue, and the colour around burnt-out ones (run by `run.sh`)
 * `tests/send_check.py`: FITS and RAW as sent to a computer, pixel by pixel against LibRaw (run by `run.sh`)
 * `tests/focus.py`: simulated stars and a page, from blurred to sharp and back: the focus numbers must be best where the picture is
@@ -221,14 +241,23 @@ written to `LOG.TXT`.
 * Until 0.13 there was next to nothing to see with long exposures: the camera turns its screen off while it exposes, and the next shot came about 1 s after the last one. 0.14 leaves about 4 s after each shot
   (`looks`, `looking`) and takes none while the sliders or the menu are open, whatever the exposure (`resting`). No way is known to keep the screen on during an exposure. Setup → Screen in a shot
   (`Screen.light`) tries `DisplayManager.setOSDOutput` and `controlGraphicsOutputAll`
-* For the first shot of a row, and only for that, the camera says 0.2 to 0.3 s after the order that the shutter has closed (`onShutter 0`). Until 0.13 that was taken for the end of the exposure, and with 10 s the
-  next shot was ordered before it. 0.14 ignores what comes before 3/4 of the exposure time (`Cam.listen`). It may also be why the app was closed after 1.1 s (above)
+* `onShutter 0` tells that the shutter has **opened**, 0.2 to 0.5 s after the order. For exposures of a second and longer nothing tells the end. Until 0.13 that was taken for the end of the exposure, and with 10 s the
+  next shot was ordered before it. Since 0.14, what comes before 3/4 of the exposure time is ignored, and the word that the file is on the card ends the shot (`Cam.listen`). It may also be why the app was closed after 1.1 s (above)
 
 Saved settings (0.15, `Sets.java`, `Typing.java`, and `present`, `load` and `reach` in `MainActivity`) are text in the app's `SharedPreferences`, a line for each. The app orders the shutter speed and
 the aperture one step up or down at a time, so it watches the values the camera tells and goes towards the wanted one (`Cam.Ladder`, as for shots over INDI). Which order makes a value larger is seen from
 the first step. When nothing moves or the value is out of reach it stops, and the screen tells what could not be set. Silent shooting and RAW alone are not in a set, as the app turns them off after a restart during a shot
 
-Not known yet: a program connected over INDI, where the time goes at 2×2 (`frame` lines; once for each version the speed of memory and arithmetic goes into a `speed` line), whether Screen in a shot does anything
+0.15 on the camera (all five modes in one run, without a crash):
+
+* Live stack, large (2144×1424, 10 s at ISO 1000, 8 frames): 1.45 s to read a file, 2.2 s to align and add it, 2.5 s to draw, 11.5 s to save. About 34 MB of memory left
+* 590 files from the card (15 s at ISO 3200, a wide lens on a fixed tripod): **52 went into the stack and all the others were left out, as their stars did not fit**. The number of stars that match the first frame fell from 80 to 12
+  on the way. With a wide lens the turning of the sky is not a shift and a rotation of the picture: the corners are distorted. As the app aligns now, about 13 minutes are the limit
+* It took two minutes of key presses to get from 590 files to 100. Hence the digits in 0.16 (`Edit.java`)
+
+How long keys wait and how long the screen takes to draw is in a `keys:` line after every 50 keys (0.16).
+
+Not known yet: whether work may move to the other cores (`engine: 4 of 4 cores`), how well the exposure for flats is found, whether the live view can be had with less compression, a program connected over INDI, where the time goes at 2×2 (`frame` lines; once for each version the speed of memory and arithmetic goes into a `speed` line), whether Screen in a shot does anything
 (`screen: light` lines), what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
 reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

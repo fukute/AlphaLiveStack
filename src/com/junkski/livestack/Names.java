@@ -46,6 +46,9 @@ final class Names {
     /** identifies the settings a master dark belongs to */
     static int darkTag(int exposureMs, int iso, int bin) { return ((exposureMs / 10) * 4099 + iso / 50 + bin * 1000003) & 0xffffff; }
 
+    /** and a flat: the lens, its focal length in tenths of a millimetre, the aperture x 100. A lens that tells nothing is always the same one */
+    static int flatTag(String lens, int focal10, int aperture) { return (lens.hashCode() * 31 + (focal10 + 5) / 10) * 31 + aperture & 0xffffff; }
+
     static String time(int s) {
         return s < 60 ? Text.get("time.s", s) : s < 3600 ? Text.get("time.m", s / 60, s % 60) : Text.get("time.h", s / 3600, s / 60 % 60);
     }

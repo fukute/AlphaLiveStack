@@ -80,8 +80,25 @@ final class Text {
     static boolean has(String key) { return ALL.containsKey("en") && ALL.get("en").containsKey(key); }
 
     static String get(String key, Object... values) {
-        try { return String.format(Locale.US, get(key), values); }
-        catch (RuntimeException e) { return get(key); }          // a slip in a translation must not stop the app
+        return fill(get(key), values);
+    }
+
+    /** %s, %d, %02d and %%, which is all the texts have. String.format() of Android 2.3 takes a millisecond or more for each, and a screen has a dozen of them */
+    static String fill(String s, Object... values) {
+        StringBuilder b = new StringBuilder(s.length() + 16);
+        for (int i = 0, k = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '%' || i + 1 == s.length()) { b.append(c); continue; }
+            char d = s.charAt(++i);
+            if (d == '%') { b.append('%'); continue; }
+            boolean two = s.startsWith("02d", i);
+            if (two) i += 2;
+            else if (d != 's' && d != 'd') { b.append('%').append(d); continue; }      // a slip in a translation must not stop the app
+            String v = k < values.length ? String.valueOf(values[k++]) : "";
+            if (two && v.length() == 1) b.append('0');
+            b.append(v);
+        }
+        return b.toString();
     }
 
     // for the tests

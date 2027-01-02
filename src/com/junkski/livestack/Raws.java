@@ -53,6 +53,16 @@ final class Raws {
 
     void step(int d) { go(Math.max(Math.max(0, from), Math.min(count - 1, at + d))); }
 
+    /** to the one with this number, or the next there is; of several folders the nearest */
+    void find(int number) {
+        int best = -1, least = Integer.MAX_VALUE;
+        for (int i = Math.max(0, from); i < count; i++) {
+            int n = Names.number(files.get(i).getName()), off = n < number ? 2 * (number - n) + 1 : 2 * (n - number);
+            if (off < least || off == least && Math.abs(i - at) < Math.abs(best - at)) { least = off; best = i; }
+        }
+        if (best >= 0) go(best);
+    }
+
     private void go(final int to) {
         if (count < 1 || to == at && !searching) return;
         searching = false;

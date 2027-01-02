@@ -10,6 +10,9 @@ final class Shot {
     int n, d, iso;
     /** aperture x 100, as in Cam; 0 for a lens that does not tell */
     int aperture;
+    /** focal length x 10 and the name of the lens; 0 and empty for one that does not tell */
+    int focal10;
+    String lens = "";
     /** "2027:01-02 09:20:31", or empty */
     String time = "";
     /** JPEGs of 160x120 and 1616x1080: where, and how many bytes; 0 for none */
@@ -40,6 +43,8 @@ final class Shot {
                 int e = exif + 2 + 12 * i, tag = s.u16(e), v = s.i32(e + 8);
                 if (tag == 0x829a) { s.n = s.i32(v); s.d = s.i32(v + 4); }
                 else if (tag == 0x829d && s.i32(v + 4) > 0) s.aperture = (int) Math.round(100.0 * s.i32(v) / s.i32(v + 4));
+                else if (tag == 0x920a && s.i32(v + 4) > 0) s.focal10 = (int) Math.round(10.0 * s.i32(v) / s.i32(v + 4));
+                else if (tag == 0xa434) s.lens = s.word(s.i32(e + 4) <= 4 ? e + 8 : v, s.i32(e + 4));
                 else if (tag == 0x8827) s.iso = s.u16(e + 8);
                 else if (tag == 0x9003 && v > 0 && v + 19 <= s.have) s.time = new String(s.b, v, 19, "US-ASCII");
             }
@@ -63,6 +68,17 @@ final class Shot {
         r.seek(at);
         for (int k; have < HEAD && (k = r.read(b, have, HEAD - have)) > 0; ) have += k;
     }
+
+    private String word(int o, int n) {
+        StringBuilder w = new StringBuilder();
+        for (int i = o; i >= 0 && i < o + n && i < have && b[i] != 0; i++) w.append((char) (b[i] & 127));
+        String t = w.toString().trim();
+        return t.startsWith("--") ? "" : t;
+    }
+
+    /** whose flat it is: what makes the corners dark is the lens, its focal length and its aperture */
+    int flatTag() { return Names.flatTag(lens, focal10, aperture); }
+    String optics() { return (lens.length() > 0 ? lens : "?") + (focal10 > 0 ? "  " + (focal10 + 5) / 10 + " mm" : "") + (aperture > 0 ? "  " + Names.aperture(aperture) : ""); }
 
     private int u16(int o) { return o < 0 || o + 2 > have ? 0 : b[o] & 255 | (b[o + 1] & 255) << 8; }
     private int i32(int o) { return u16(o) | u16(o + 2) << 16; }

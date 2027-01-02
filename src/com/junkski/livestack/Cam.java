@@ -157,7 +157,7 @@ final class Cam {
     /** for Live */
     CameraEx ex() { return ex; }
 
-    private volatile boolean early;              // the word of the shutter that came too early, and no other yet
+    private volatile boolean early;              // the shutter is open, as far as the camera has told
 
     private void shut(int status) {
         early = false;
@@ -176,8 +176,8 @@ final class Cam {
             ex.setShutterListener(new CameraEx.ShutterListener() {
                 public void onShutter(int status, CameraEx c) {
                     long since = SystemClock.uptimeMillis() - startedAt;
-                    if (status == 0 && exposureMs() >= 1000 && since < exposureMs() * 3L / 4) {      // the first of a row tells so 0.2 s after the order, and again when it is exposed
-                        Card.log("camera: shutter after " + since + " ms, still exposing");
+                    if (status == 0 && exposureMs() >= 1000 && since < exposureMs() * 3L / 4) {      // it tells this when the shutter opens, 0.2 to 0.5 s after the order. Of the end there is no word until the file is stored
+                        if (!early) Card.log("camera: open after " + since + " ms");
                         early = true;
                         return;
                     }
@@ -209,7 +209,7 @@ final class Cam {
         try {
             ex.setStoreImageCompleteListener(new CameraEx.StoreImageCompleteListener() {
                 public void onDone(int status, CameraEx.StoreImageInfo i, CameraEx c) { 
-                    if (early && SystemClock.uptimeMillis() >= startedAt + exposureMs()) { Card.log("camera: stored without a word from the shutter"); shut(0); }
+                    if (early && SystemClock.uptimeMillis() >= startedAt + exposureMs()) shut(0);
                     if (exposedAt >= startedAt) busyUntil = SystemClock.uptimeMillis() + 50;
                     events.onStored(status, i == null ? null : i.DirectoryName, i == null ? null : i.FileName);
                 }

@@ -11,6 +11,9 @@
 #define LS_E_SHORT    -3   /* file not complete yet */
 #define LS_E_MEM      -4
 #define LS_E_SIZE     -5   /* size differs from the current stack */
+#define LS_E_STOP     -6   /* given up, see ls_stop */
+#define LS_E_BRIGHT   -7   /* these pictures are no flat: burnt out ... */
+#define LS_E_DIM      -8   /* ... or too dark */
 #define LS_R_STARS    10   /* rejected: not enough stars */
 #define LS_R_MATCH    11   /* rejected: could not align */
 #define LS_R_CLOUD    12   /* rejected: transparency dropped */
@@ -38,6 +41,8 @@ enum { I_FRAMES, I_REJECTED, I_STARS, I_MATCHED, I_FWHM10, I_DX10, I_DY10,
        I_ROTMDEG, I_BG, I_SIGMA10, I_W, I_H, I_DARK, I_HOT, I_TREAD, I_TDECODE, I_RAWW, I_RAWH, I_LOOSE,
        I_QUIET10,                 /* how many times less noise than in the first frame, measured, x 10; 0: not known */
        I_TBG, I_TSTARS, I_TMATCH, I_TADD, I_TMESH, I_TMAP, I_TDRAW,      /* ms: the parts of ls_stack; those of ls_render */
+       I_FLAT,                    /* 1: the frames are made even with a flat, 2: with what the first one looked like */
+       I_CORNER10,                /* ... and the darkest corner became so many times brighter, x 10 */
        I_COUNT };
 
 enum { F_STARS, F_SIZE100, F_X, F_Y, F_SHARP, F_COUNT };     /* ls_focus */
@@ -52,11 +57,22 @@ void ls_reset(void);
 int  ls_load(const char *path, int fast);    /* decode + bin into the current frame */
 int  ls_stack(int flags);                    /* register the current frame and add it; LS_CLIP, LS_NOALIGN */
 int  ls_live_add(const uint8_t *rgba, int w, int h);  /* up to LS_LIVE_MAX live-view pictures, 8 bits sRGB, averaged into ... */
+int  ls_live_jpeg(const uint8_t *jpeg, int n, int bin);      /* the same from the JPEG itself, better; bin 2: 2 by 2 pixels to one */
 int  ls_live_end(void);                      /* ... the current frame */
 int  ls_dark_begin(void);
 int  ls_dark_add(void);                      /* add the current frame (loaded w/o dark) to the master dark */
 int  ls_dark_end(void);
 void ls_dark_clear(void);
+/* A flat: pictures of something evenly bright, taken and added as for a dark. What each place of them lacks against the brightest is
+ * given back to the frames from then on, whatever size they are stacked at */
+int  ls_flat_end(void);
+int  ls_flat_level(void);                    /* how bright the current frame is, in thousandths of what the sensor can take: 300 to 700 is good for a flat */
+int  ls_flat_save(const char *path, int tag);
+int  ls_flat_load(const char *path, int tag);
+void ls_flat_clear(void);
+void ls_vignette(int on);                    /* without a flat: even out what gets darker towards the corners, as the first frame shows it */
+void ls_stop(int on);                        /* from any thread: ls_render gives up where it is, unless it only draws coarsely */
+void ls_cores(int *out3);                    /* how many the processor has; which the app was given, a bit for each; which its work goes to, 0: the same */
 int  ls_dark_save(const char *path, int tag);
 int  ls_dark_load(const char *path, int tag);
 void ls_info(int *out);

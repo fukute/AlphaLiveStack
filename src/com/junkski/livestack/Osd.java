@@ -36,6 +36,13 @@ final class Osd extends View {
     Row[] menu;
     int menuAt;
     String menuTitle = "";             // of a page under the main one
+    /** of the value in hand, of that row or slider, or of entry: the letter that is being changed, ALL of it, or NONE */
+    static final int NONE = -1, ALL = -2;
+    int editAt = NONE;
+    /** a number to be entered, in the middle of the screen, or null */
+    String entry, entryTitle = "";
+    /** ms it took to draw this, in all, at most, and how often */
+    int drawMs, drawMost, draws;
     /** view gain, black, middle, white: the sliders under the histogram, or null */
     Slider[] sliders;
     int sliderAt;
@@ -88,6 +95,40 @@ final class Osd extends View {
     }
 
     @Override protected void onDraw(Canvas c) {
+        long t = android.os.SystemClock.uptimeMillis();
+        drawAll(c);
+        int ms = (int) (android.os.SystemClock.uptimeMillis() - t);
+        drawMs += ms;
+        drawMost = Math.max(drawMost, ms);
+        draws++;
+    }
+
+    /** text that ends at x, with what is being changed of it marked */
+    private void value(Canvas c, String s, float x, float y, float size, int at) {
+        text.setTextSize(size);
+        float w = text.measureText(s);
+        if (at != NONE) {
+            float a = at < 0 || at >= s.length() ? 0 : text.measureText(s, 0, at), b = at < 0 || at >= s.length() ? w : text.measureText(s, 0, at + 1);
+            boolean one = at >= 0 && at < s.length();
+            if (one) say(c, s, x - w, y, size, 0xffffe080, Paint.Align.LEFT);
+            fill.setColor(night ? 0xffa03020 : 0xffffe080);
+            c.drawRect(x - w + a - (one ? 0 : 2), y - size * .95f, x - w + b + (one ? 1 : 2), y + size * .25f, fill);
+            if (one) {
+                text.setColor(Color.BLACK);
+                c.drawText(s, at, at + 1, x - w + a, y, text);
+            } else { text.setTextAlign(Paint.Align.LEFT); text.setColor(Color.BLACK); c.drawText(s, x - w, y, text); }
+        } else say(c, s, x, y, size, 0xffffe080, Paint.Align.RIGHT);
+    }
+
+    private void drawEntry(Canvas c) {
+        fill.setColor(0xe0000000);
+        c.drawRect(150, 170, 490, 290, fill);
+        say(c, entryTitle, 320, 200, fit(entryTitle, 17, 320), 0xff90c0ff, Paint.Align.CENTER);
+        text.setTextSize(40);
+        value(c, entry, 320 + text.measureText(entry) / 2, 262, 40, editAt);
+    }
+
+    private void drawAll(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w == 0) return;
         if (browsing) {
@@ -128,6 +169,7 @@ final class Osd extends View {
         if (centre.length() > 0 && menu == null && sliders == null) say(c, centre, 320, 235, 24, Color.WHITE, Paint.Align.CENTER);
         if (cardTitle != null && menu == null) drawCard(c);
         if (menu != null) drawMenu(c);
+        if (entry != null) drawEntry(c);
         if (typing != null) drawTyping(c);
         if (message.length() > 0) {
             int up = typing != null ? 374 : menu != null ? 24 : sliders != null || focus != null ? 82 : 0;
@@ -175,7 +217,7 @@ final class Osd extends View {
             }
             if (on) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(322, y - 13, 636, y + 4, fill); }
             say(c, s.name, 328, y, fit(s.name, 14, 108), Color.WHITE, Paint.Align.LEFT);
-            say(c, s.at < 0 && on ? "< " + s.value + " >" : s.value, 631, y, 14, 0xffffe080, Paint.Align.RIGHT);
+            value(c, s.at < 0 && on && editAt == NONE ? "< " + s.value + " >" : s.value, 631, y, 14, on ? editAt : NONE);
             if (s.at < 0) continue;                            // a choice, not a slider
             fill.setColor(ink(0xff909090));
             c.drawRect(446, y - 6, 578, y - 4, fill);
@@ -288,11 +330,15 @@ final class Osd extends View {
             int y = 36 + (i - first + top) * rowH + 18;
             if (i == menuAt) { fill.setColor(night ? 0xff501010 : 0xff24508c); c.drawRect(x, y - 19, 640, y + 6, fill); }
             String v = menu[i].value;
-            if (i == menuAt && v.length() > 0 && !v.startsWith("[") && !MainActivity.onlyTells(menu[i].id)) v = "< " + v + " >";
+            if (i == menuAt && editAt == NONE && v.length() > 0 && !v.startsWith("[") && !MainActivity.onlyTells(menu[i].id)) v = "< " + v + " >";
             text.setTextSize(17);
             say(c, menu[i].name, x + 12, y, fit(menu[i].name, 17, v.length() == 0 ? 320 : 312 - text.measureText(v)), Color.WHITE, Paint.Align.LEFT);
-            say(c, v, 628, y, 17, 0xffffe080, Paint.Align.RIGHT);
+            value(c, v, 628, y, 17, i == menuAt ? editAt : NONE);
         }
-        say(c, Text.get("menu.help"), 628, 440, fit(Text.get("menu.help"), 14, 320), 0xffb0b0b0, Paint.Align.RIGHT);
+        String help = help();
+        say(c, help, 628, 440, fit(help, 14, 324), 0xffb0b0b0, Paint.Align.RIGHT);
     }
+
+    /** what the keys do in the menu */
+    String help() { return Text.get(editAt == NONE ? "menu.help" : editAt == ALL ? "edit.choice" : "edit.digits"); }
 }

@@ -17,6 +17,14 @@ JNIEXPORT jint JNICALL F(darkEnd)(JNIEnv *e, jclass c) { return ls_dark_end(); }
 JNIEXPORT void JNICALL F(darkClear)(JNIEnv *e, jclass c) { ls_dark_clear(); }
 JNIEXPORT jint JNICALL F(darkSave)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_dark_save(p, tag); DONE(s); }
 JNIEXPORT jint JNICALL F(darkLoad)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_dark_load(p, tag); DONE(s); }
+JNIEXPORT jint JNICALL F(flatLevel)(JNIEnv *e, jclass c) { return ls_flat_level(); }
+JNIEXPORT jint JNICALL F(flatEnd)(JNIEnv *e, jclass c) { return ls_flat_end(); }
+JNIEXPORT void JNICALL F(flatClear)(JNIEnv *e, jclass c) { ls_flat_clear(); }
+JNIEXPORT jint JNICALL F(flatSave)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_flat_save(p, tag); DONE(s); }
+JNIEXPORT jint JNICALL F(flatLoad)(JNIEnv *e, jclass c, jstring s, jint tag) { PATH(s) = ls_flat_load(p, tag); DONE(s); }
+JNIEXPORT void JNICALL F(vignette)(JNIEnv *e, jclass c, jboolean on) { ls_vignette(on); }
+JNIEXPORT void JNICALL F(stop)(JNIEnv *e, jclass c, jboolean on) { ls_stop(on); }
+JNIEXPORT void JNICALL F(cores)(JNIEnv *e, jclass c, jintArray a) { jint v[3]; ls_cores((int *)v); if ((*e)->GetArrayLength(e, a) >= 3) (*e)->SetIntArrayRegion(e, a, 0, 3, v); }
 JNIEXPORT jint JNICALL F(saveFits)(JNIEnv *e, jclass c, jstring s, jint ms, jint iso) { PATH(s) = ls_save_fits(p, ms, iso); DONE(s); }
 JNIEXPORT void JNICALL F(info)(JNIEnv *e, jclass c, jintArray a) { jint v[I_COUNT]; ls_info((int *)v);
     if ((*e)->GetArrayLength(e, a) >= I_COUNT) (*e)->SetIntArrayRegion(e, a, 0, I_COUNT, v); }
@@ -27,6 +35,9 @@ JNIEXPORT jint JNICALL F(render)(JNIEnv *e, jclass c, jobject buf, jint w, jint 
 JNIEXPORT jint JNICALL F(liveAdd)(JNIEnv *e, jclass c, jobject buf, jint w, jint h) { void *d = (*e)->GetDirectBufferAddress(e, buf);
     if (!d || w < 64 || h < 64 || (*e)->GetDirectBufferCapacity(e, buf) < (jlong)w * h * 4) return LS_E_MEM;
     int r = ls_live_add(d, w, h); ls_phase = "idle"; return r; }
+JNIEXPORT jint JNICALL F(liveJpeg)(JNIEnv *e, jclass c, jobject buf, jint n, jint bin) { void *d = (*e)->GetDirectBufferAddress(e, buf);
+    if (!d || n < 4 || (*e)->GetDirectBufferCapacity(e, buf) < n) return LS_E_MEM;
+    int r = ls_live_jpeg(d, n, bin); ls_phase = "idle"; return r; }
 JNIEXPORT jint JNICALL F(liveEnd)(JNIEnv *e, jclass c) { return ls_live_end(); }
 JNIEXPORT jint JNICALL F(bench)(JNIEnv *e, jclass c, jintArray a) { int v[6] = { 0 }, r = ls_bench(v); if ((*e)->GetArrayLength(e, a) >= 6) (*e)->SetIntArrayRegion(e, a, 0, 6, v); return r; }
 JNIEXPORT void JNICALL F(histogram)(JNIEnv *e, jclass c, jintArray a) { static jint v[LS_HISTS * LS_BINS]; ls_histogram((int *)v);

@@ -117,5 +117,6 @@ final class Card {
         return out;
     }
 
+    static File flat(int tag) { return new File(dir(), String.format(Locale.US, "FL%06X.DAT", tag & 0xffffff)); }
     static File dark(int tag) { return new File(dir(), String.format(Locale.US, "DK%06X.DAT", tag & 0xffffff)); }
 }

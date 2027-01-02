@@ -21,7 +21,8 @@ import java.util.zip.CRC32;
 final class Live {
     private static final int WAIT = 3000, MAX = 1 << 20;
     /** the settings that gave pictures, tried first the next time */
-    private static int good;
+    private static int good = 3;
+    private static final int WAYS = 4;
     /** bits of those during which the camera restarted: never again */
     static int avoid;
     private static boolean kept;
@@ -41,9 +42,9 @@ final class Live {
 
     /** Tries the settings known to work on other bodies until pictures come. */
     boolean open(CameraEx ex, int width, Wanted w) {
-        for (int i = 0; i < 3 && w.still(); i++) {
-            int way = (good + i) % 3;
-            if ((avoid & 1 << way) != 0) continue;
+        for (int i = 0; i < WAYS && w.still(); i++) {
+            int way = (good + i) % WAYS;
+            if ((avoid & 1 << way) != 0 || way == 3 && width <= 640) continue;
             try {
                 Card.logNow("live: open, way " + way + ", width " + width);
                 seq = CameraSequence.open(ex);
@@ -56,15 +57,15 @@ final class Live {
                 } else {
                     o.setOption("PREVIEW_FRAME_FORMAT", 256);              // ImageFormat.JPEG
                     o.setOption("PREVIEW_FRAME_MAX_NUM", 1);
-                    o.setOption("JPEG_COMPRESS_MAX_SIZE", width > 640 ? 512 : 256);
-                    o.setOption("JPEG_COMPRESS_RATE_DENOM", 5);
+                    o.setOption("JPEG_COMPRESS_MAX_SIZE", way == 3 ? 1024 : width > 640 ? 512 : 256);
+                    o.setOption("JPEG_COMPRESS_RATE_DENOM", way == 3 ? 2 : 5);      // 3: less of it, for the faint; whether the camera does that shows in the log, by the bytes
                 }
                 o.setOption("PREVIEW_FRAME_RATE", way == 1 ? 5000 : 30000);
-                o.setOption("PREVIEW_FRAME_WIDTH", way == 0 ? width : 640);
+                o.setOption("PREVIEW_FRAME_WIDTH", way == 0 || way == 3 ? width : 640);
                 o.setOption("PREVIEW_FRAME_HEIGHT", way == 1 ? 480 : 0);   // 0: whatever belongs to the width
                 if (way == 2) seq.setReleaseLock(false);
                 seq.startPreviewSequence(o);
-                for (long t = SystemClock.uptimeMillis(); w.still() && errors < 5 && SystemClock.uptimeMillis() - t < WAIT + exposureMs; SystemClock.sleep(30)) {
+                for (long t = SystemClock.uptimeMillis(); w.still() && errors < 5 && SystemClock.uptimeMillis() - t < WAIT + (way == 3 ? 0 : exposureMs); SystemClock.sleep(30)) {
                     Bitmap b = next();
                     if (b == null) continue;
                     Card.logNow("live: pictures of " + b.getWidth() + "x" + b.getHeight() + ", " + bytes + " bytes, after " + (SystemClock.uptimeMillis() - t) + " ms");
@@ -74,6 +75,7 @@ final class Live {
                 }
                 Card.logNow("live: no pictures");
             } catch (Throwable t) { Card.logNow("live: way " + way + ": " + t); }
+            if (way == 3 && w.still()) avoid |= 1 << way;      // it was worth a try, once
             close();
         }
         return false;
@@ -81,12 +83,33 @@ final class Live {
 
     /** the picture of now; null when it is the same as before or there is none */
     Bitmap next() {
+        int n = grab();
+        if (n == 0) return null;
+        long t = SystemClock.uptimeMillis();
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap b = BitmapFactory.decodeByteArray(jpeg, 0, n, o);
+            if (b == null) throw new IllegalStateException("JPEG of " + n + " bytes not understood");
+            decodeMs += (int) (SystemClock.uptimeMillis() - t);
+            return b;
+        } catch (Throwable e) {
+            if (errors++ < 5) Card.logNow("live: " + e);
+            return null;
+        }
+    }
+
+    /** the JPEG that grab() got */
+    ByteBuffer data() { return buf; }
+
+    /** the same as it comes, into data(): its bytes, 0 for none */
+    int grab() {
         DeviceMemory[] f = null;
         asked++;
         long t0 = SystemClock.uptimeMillis();
         try {
             f = seq.getPreviewSequenceFrames(1);
-            if (f == null || f.length == 0 || f[0] == null) return null;
+            if (f == null || f.length == 0 || f[0] == null) return 0;
             DeviceBuffer d = (DeviceBuffer) f[0];
             int n = d.getSize();
             if (n < 4 || n > MAX) throw new IllegalStateException(n + " bytes");
@@ -100,21 +123,16 @@ final class Live {
             long t1 = SystemClock.uptimeMillis();
             CRC32 c = new CRC32();
             c.update(jpeg, 0, Math.min(n, 24000));
-            if (c.getValue() == last) return null;
+            if (c.getValue() == last) return 0;
             last = c.getValue();
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap b = BitmapFactory.decodeByteArray(jpeg, 0, n, o);
-            if (b == null) throw new IllegalStateException("JPEG of " + n + " bytes not understood");
             bytes = n;
             fresh++;
             readMs += (int) (t1 - t0);
-            decodeMs += (int) (SystemClock.uptimeMillis() - t1);
             if (!kept) { kept = true; keep(n); }
-            return b;
+            return n;
         } catch (Throwable t) {
             if (errors++ < 5) Card.logNow("live: " + t);
-            return null;
+            return 0;
         } finally {
             if (f != null) for (DeviceMemory m : f) if (m != null) try { m.release(); } catch (Throwable t) { /* gone already */ }
         }

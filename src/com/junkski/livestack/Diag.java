@@ -45,6 +45,14 @@ final class Diag {
         return s.lastIndexOf(" shoot: ") > Math.max(s.lastIndexOf(" frame "), s.lastIndexOf(" key trash"));
     }
 
+    /** the battery was all but empty at the last shot, which is reason enough to go off */
+    static boolean flatBattery() {
+        String s = tail(4000), key = "battery ";
+        int at = s.lastIndexOf(key), v = 0, i = at + key.length();
+        while (at >= 0 && i < s.length() && Character.isDigit(s.charAt(i))) v = v * 10 + s.charAt(i++) - '0';
+        return at >= 0 && v <= 10;
+    }
+
     /** the settings of Live with which the run before this one died, before the first picture; -1 when it was something else */
     static int diedLive() {
         String s = tail(700), key = " live: open, way ";
