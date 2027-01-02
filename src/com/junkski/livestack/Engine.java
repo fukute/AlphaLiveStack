@@ -11,6 +11,7 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -58,16 +59,28 @@ final class Engine {
     private volatile int shot, storedShot;      // counts shots taken, and the last of them the camera reported as saved
     private volatile boolean reports;     // whether it reports that at all
 
+    /** the engine of the app's last run in this process: it may still be saving, and the native code is there only once */
+    private static Thread previous;      // UI thread
+
     Engine(Listener l, final int binning) {
         listener = l;
+        final Thread before = previous;
         findThread = new HandlerThread("finder");
         findThread.start();
         find = new Handler(findThread.getLooper());
         workThread = new HandlerThread("engine", android.os.Process.THREAD_PRIORITY_DEFAULT);
+        previous = workThread;
         workThread.start();
         work = new Handler(workThread.getLooper());
         work.post(new Runnable() { public void run() {
             try {
+                if (before != null && before.isAlive()) {
+                    long t = SystemClock.uptimeMillis();
+                    say(Text.get("msg.finishing"));
+                    before.join(90000);
+                    Card.logNow("engine: waited " + (SystemClock.uptimeMillis() - t) + " ms for the run before" + (before.isAlive() ? ", which does not end" : ""));
+                    if (before.isAlive()) throw new IllegalStateException("two at once");
+                }
                 Native.crashFile(new File(Card.dir(), "CRASH.TXT").getPath());
                 bin = binning;
                 ready = Native.init(bin) == Native.OK;
@@ -156,15 +169,31 @@ final class Engine {
     // ---- processing
 
     /** the newest shots already on the card, as if they were taken now */
-    void replay(final int count, final int exposureMs, final int iso) {
+    void replay(final File first, final int count) {
         final int gen = generation;
         find.post(new Runnable() { public void run() {
-            List<File> l = Card.newestRaws(count);
+            List<File> l;
+            boolean cut = false;
+            if (first != null) {                               // as chosen
+                l = Card.raws();
+                int a = l.indexOf(first);
+                l = a < 0 ? new ArrayList<File>() : l.subList(a, Math.min(l.size(), a + count));
+            } else {                                           // the newest, as far back as they belong together
+                l = Card.newestRaws(count);
+                int i = l.size() - 1;
+                if (i > 0) { Shot s = Shot.read(l.get(i)), b; for (; i > 0 && gen == generation && (b = Shot.read(l.get(i - 1))).belongsTo(s); i--) s = b; }
+                if (i > 0) { cut = true; l = l.subList(i, l.size()); }
+            }
+            if (gen != generation) return;
             if (l.isEmpty()) { say(Text.get("msg.noraw")); return; }
-            say(Text.get("msg.replay", l.size()));
-            for (File f : l) { addPending(1); process(f, exposureMs, iso, false, gen); }
+            say(Text.get(cut ? "msg.replay.same" : "msg.replay", l.size()));
+            final Shot s = Shot.read(l.get(0));
+            Card.log("replay: " + l.get(0).getName() + " to " + l.get(l.size() - 1).getName() + ", " + l.size() + ", " + s.text());
+            work.post(new Runnable() { public void run() { if (gen == generation && ready) loadDark(s.ms(), s.iso); } });
+            for (File f : l) { addPending(1); process(f, FROM_FILE, 0, false, gen); }
         } });
     }
+    private static final int FROM_FILE = -1;                   // exposure and ISO as the file says
 
     private void process(final File f, final int exposureMs, final int iso, final boolean dark, final int gen) {
         work.post(new Runnable() { public void run() {
@@ -186,6 +215,7 @@ final class Engine {
     private void processNow(File f, int exposureMs, int iso, boolean dark, int gen) {
         attend();
         if (gen != generation) return;
+        if (exposureMs == FROM_FILE) { Shot s = Shot.read(f); exposureMs = s.ms(); iso = s.iso; }
         long t0 = SystemClock.uptimeMillis();
         if (bin == 4 && info()[Native.I_FRAMES] == 0) {                  // about 20 MB for a whole α7S frame
             int kb = Diag.availableKb();
@@ -276,12 +306,18 @@ final class Engine {
             Native.reset();
             Native.darkClear();
             if (live) { lastIso = iso; Card.log("engine: new stack of the live view, " + exposureMs + " ms iso " + iso); return; }
-            int tag = Names.darkTag(exposureMs, iso, bin);
-            File f = Card.dark(tag);
-            int r = f.exists() ? Native.darkLoad(f.getPath(), tag) : Native.E_OPEN;
-            if (r != Native.OK) Native.darkClear();
-            Card.log("engine: new stack, " + exposureMs + " ms iso " + iso + ", dark " + r);
+            if (exposureMs == 0) { Card.log("engine: new stack of files"); return; }
+            Card.log("engine: new stack, " + exposureMs + " ms iso " + iso + ", dark " + loadDark(exposureMs, iso));
         } });
+    }
+
+    /** the dark for these settings, when there is one; before the first frame of a stack */
+    private int loadDark(int exposureMs, int iso) {
+        int tag = Names.darkTag(exposureMs, iso, bin);
+        File f = Card.dark(tag);
+        int r = f.exists() ? Native.darkLoad(f.getPath(), tag) : Native.E_OPEN;
+        if (r != Native.OK) Native.darkClear();
+        return r;
     }
 
     /** nothing queued is processed any more; the stack stays */

@@ -20,7 +20,7 @@ No computer or phone is needed while shooting.
 | Feature | Details |
 |---|---|
 | Live stack | RAW exposures of 1–30 s one after another, aligned on the stars (shift, rotation, meridian flip) and averaged |
-| Storage stack | Stacks the newest 10–200 ARW files already on the card; also a way to try the app in daylight |
+| Storage stack | Stacks ARW files already on the card: choose the first and the last while looking at them, or the newest 10–200 |
 | Live stack view | Keeps stacking the live view itself (640×360 to 424) while you watch the picture grow. No shutter, no files on the card |
 | Automatic rejection | Frames dimmed by cloud or impossible to align are left out; satellite and aircraft trails are rejected per pixel |
 | Processing | Light-pollution gradient, automatic stretch, saturation, red, blue, noise reduction, hot pixels, dark subtraction |
@@ -84,7 +84,7 @@ First choose Live stack, Storage stack or Live stack view under Mode in the menu
 | | Standby screen (focusing) | Stack screen | Menu |
 |---|---|---|---|
 | Shutter | start the chosen mode | stop / go on | close and start / stop |
-| Centre | magnifier | whole → 1:1 → 2:1 (→ the live view itself, in Live stack view) | choose |
+| Centre | magnifier (in Storage stack: choose files) | whole → 1:1 → 2:1 (→ the live view itself, in Live stack view) | choose |
 | Four-way | move the magnifier | up/down brightness, left/right black (moves when zoomed) | select / change |
 | Front dial | shutter speed | brightness | change |
 | Rear dial | ISO | black level | change |
@@ -104,6 +104,22 @@ First steps:
 Among the saved pictures, left and right go to the next one, Centre zooms (the four-way keys then move) and Trash goes back.
 
 Results go to `LIVESTK` on the card.
+
+### Storage stack
+
+Press Centre on the standby screen, or choose First file in the menu, to look through the files on the card with their time, shutter
+speed, ISO and aperture.
+
+1. Left and right go by one, up and down by ten. Press Centre at the **first file** of the stack
+2. The viewer goes on to the last file of the same series (same shutter speed, ISO and aperture, no more than 30 minutes between two
+   shots) and shows how many there are
+3. Move the end with the same keys and press Centre. The standby screen now says "from DSC02195: 15", and the shutter button starts.
+   Pressing the shutter button instead of Centre starts at once
+
+Trash goes one step back, MENU leaves without a choice. Files to stack in the menu changes the number as well. Left on First file goes
+back to the newest files; of those, too, only the last series is stacked.
+
+Shutter speed and ISO are read from the files, and a dark on the card with the same ones is used.
 
 ### Exposure
 

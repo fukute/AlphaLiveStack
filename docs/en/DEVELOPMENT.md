@@ -144,8 +144,12 @@ written to `LOG.TXT`.
   camera had been up for long (95 minutes, 3.7 hours); it has not happened right after a restart. When closed in the middle of a shot, 0.9.1
   writes logcat (events too) and dmesg to `CLOSED1.TXT` at once and to `CLOSED2.TXT` 3 s later, and the time since the shutter and the
   battery level to `LOG.TXT`
-* With 0.9, changing from Live stack to Live stack view while shooting brought the app down (its log has not been seen). On the simulated
-  camera the app turned out to restart the preview, change settings and open the live view while the camera exposed or wrote a shot. 0.10
+* Why 0.9.1 crashed (`CRASH.TXT`: address 0 in `ls_render`): started again 4 seconds after it was left, it had the `Engine` of before still
+  saving, and `Native.init` of the new one freed its memory. The native side has only one state. In 0.11 a new `Engine` waits for the
+  thread of the one before (`again` in `tests/app.sh`)
+* High colour depth (trial) of 0.10, `Gpelibrary.changeFrameBufferPixel(ABGR8888)`, froze the screen. The app itself went on, and its
+  closing is in the log. The other apps looked at also go back to RGBA4444 where they use the camera. Removed in 0.11
+* After a report that 0.9 stopped when the mode was changed while shooting, the app on the simulated camera turned out to restart the preview, change settings and open the live view while the camera exposed or wrote a shot. 0.10
   tells from the shutter's and the card's events whether the camera is free (`Cam.busy()`) and holds its orders until then (`settle`,
   `liveSoon` and `shootSoon` in `MainActivity`). Closing the app in the middle of a shot also gives it up to 2.2 s to write. The simulated
   camera fails when it gets an order at such a time (`midShot` in `tests/app.sh`)
@@ -154,5 +158,5 @@ written to `LOG.TXT`.
   open (`resting`) and also draws between frames (`attend`)
 
 Not known yet: what the Wi-Fi costs in time (`web` lines of `LOG.TXT`), how focus assist does on the camera (whether its magnifier also
-reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures, the high colour depth display,
+reaches the pictures an app gets: `focus` lines), the screen with HDMI connected (`screen` lines of `LOG.TXT`), accuracy with a tracking mount, long exposures,
 heat and battery life in continuous shooting.

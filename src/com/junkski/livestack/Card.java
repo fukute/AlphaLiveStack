@@ -85,6 +85,9 @@ final class Card {
         return out;
     }
 
+    /** all of them, oldest first */
+    static List<File> raws() { return newestRaws(Integer.MAX_VALUE); }
+
     static File newest() { List<File> l = newestRaws(1); return l.isEmpty() ? null : l.get(0); }
 
     /** next free ST0001-style name, without extension */

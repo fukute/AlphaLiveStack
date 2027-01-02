@@ -26,19 +26,27 @@ def craw(img):
 def ifd(entries,off,nxt=0):
     entries.sort(); n=len(entries); body=struct.pack('<H',n); extra=b''; eo=off+2+12*n+4
     for t,ty,vals in entries:
-        f={2:'s',3:'H',4:'I',1:'B',8:'h'}[ty]
-        d=vals+b'\0' if ty==2 else struct.pack('<%d%s'%(len(vals),f),*vals); cnt=len(d) if ty==2 else len(vals)
+        f={2:'s',3:'H',4:'I',1:'B',8:'h',5:'I'}[ty]
+        d=vals+b'\0' if ty==2 else struct.pack('<%d%s'%(len(vals),f),*vals); cnt=len(d) if ty==2 else len(vals)//(1+(ty==5))
         if len(d)<=4: v=d.ljust(4,b'\0')
         else: v=struct.pack('<I',eo+len(extra)); extra+=d+b'\0'*(len(d)&1)
         body+=struct.pack('<HHI',t,ty,cnt)+v
     return body+struct.pack('<I',nxt)+extra
-def write_arw(path,img,wb=(2350,1024,1024,1620)):
-    raw=craw(img); sub=400; data=4096
-    a=ifd([(254,4,[0]),(271,2,b'SONY'),(272,2,b'ILCE-7S'),(274,3,[1]),(330,4,[sub])],8)
+def jpeg(img,w,h):
+    """what the camera puts beside the RAW to look at"""
+    import io; from PIL import Image
+    a=img[:H//8*8,:W//8*8].reshape(H//8,4,2,W//8,4,2).mean((1,4)); a=np.stack([a[:,0,:,0],a[:,0,:,1],a[:,1,:,1]],-1)
+    o=io.BytesIO(); Image.fromarray((np.clip((a-BLACK)/4000,0,1)**.45*255).astype(np.uint8)).resize((w,h)).save(o,'JPEG',quality=70); return o.getvalue()
+ISO_AT=2034                                                      # where the two bytes of the ISO are, to change them
+def write_arw(path,img,wb=(2350,1024,1024,1620),shot=(5,10,12800,0)):
+    raw=craw(img); sub=400; exif=2000; small=2400; data=4096; n,d,iso,t=shot; p,q=jpeg(img,1616,1080),jpeg(img,160,120); at=data+len(raw)
+    a=ifd([(254,4,[0]),(271,2,b'SONY'),(272,2,b'ILCE-7S'),(274,3,[1]),(330,4,[sub]),(0x201,4,[at]),(0x202,4,[len(p)]),(0x8769,4,[exif])],8,small)
     b=ifd([(254,4,[0]),(256,3,[W]),(257,3,[H]),(258,3,[8]),(259,3,[32767]),(262,3,[32803]),(273,4,[data]),(277,3,[1]),(278,3,[H]),(279,4,[len(raw)]),
       (33421,3,[2,2]),(33422,1,[0,1,1,2]),(0x7000,3,[2]),(0x7010,3,TC),(0x7310,3,[BLACK]*4),(0x7313,8,list(wb)),(0x74c7,4,[CX,CY]),(0x74c8,4,[CW,CH])],sub)
-    f=b'II*\0'+struct.pack('<I',8)+a; assert len(f)<=sub; f=f.ljust(sub,b'\0')+b; assert len(f)<=data
-    open(path,'wb').write(f.ljust(data,b'\0')+raw)
+    e=ifd([(0x829a,5,[n,d]),(0x829d,5,[56,10]),(0x8827,3,[iso]),(0x9003,2,b'2027:01:02 03:%02d:%02d'%(t//60,t%60))],exif)
+    f=b'II*\0'+struct.pack('<I',8)+a; assert len(f)<=sub; f=f.ljust(sub,b'\0')+b; assert len(f)<=exif; f=f.ljust(exif,b'\0')+e; assert len(f)<=small
+    f=f.ljust(small,b'\0')+ifd([(0x201,4,[at+len(p)]),(0x202,4,[len(q)])],small); assert struct.unpack_from('<H',f,ISO_AT)[0]==iso
+    open(path,'wb').write(f.ljust(data,b'\0')+raw+p+q)
 class Sky:
     def __init__(s,seed=7,n=260):
         r=np.random.default_rng(seed); s.x=r.uniform(-200,CW+200,n); s.y=r.uniform(-200,CH+200,n)
@@ -78,7 +86,7 @@ if __name__=='__main__':
         if i==5: kw['sat']=True
         if i==7: kw['trans']=.1
         if n>10 and i==n-2: ang,tx,ty=(178.5,40.,-25.)     # meridian flip
-        img=s.frame(i,ang,tx,ty,**kw); write_arw(f'{out}/DSC{i+1:05d}.ARW',img); truth.append((ang,tx,ty))
+        img=s.frame(i,ang,tx,ty,**kw); write_arw(f'{out}/DSC{i+1:05d}.ARW',img,shot=(5,10,12800,i)); truth.append((ang,tx,ty))
         if i==0: np.save(f'{out}/first.npy',img.astype(np.uint16))
     for i in range(3): write_arw(f'{out}/DARK{i+1:04d}.ARW',s.frame(500+i,stars=False))
     write_arw(f'{out}/CLOUD001.ARW',s.frame(900,trans=0.))
